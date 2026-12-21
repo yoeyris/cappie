@@ -1,5 +1,5 @@
 """Novidades: daily no site, RP, casamento e imagens de ship/tops."""
-import asyncio, base64, hashlib, hmac, html, io, os, random, secrets
+import asyncio, base64, hashlib, hmac, html, io, json, os, random, secrets
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
@@ -54,14 +54,94 @@ text-decoration:none;color:#fff;background:linear-gradient(110deg,#171a4a,#3552c
 .ad img,.ad i{width:72px;height:72px;border-radius:50%;flex:none;font:40px/72px sans-serif;text-align:center}"""
 
 
-def page(body: str, user: str = ""):
-    right = f"<span>Oi, {html.escape(user)}</span>" if user else '<a class="in" href="/login">Login</a>'
+MENU_CSS = """.brand,.me summary{display:flex;align-items:center;gap:10px;cursor:pointer}
+nav img{width:40px;height:40px;border-radius:50%;object-fit:cover;border:2px solid #fff}
+.me{position:relative}summary{list-style:none}summary::-webkit-details-marker{display:none}
+.menu{position:absolute;right:0;top:52px;width:220px;padding:8px;background:#fff;border-radius:16px;
+box-shadow:0 8px 24px #24305e44;z-index:5}.menu a,.menu button{display:block;width:100%;text-align:left;
+padding:10px 14px;border:0;border-radius:10px;background:none;color:#24305e;font:800 15px 'Nunito',sans-serif}
+.menu a:hover,.menu button:hover{background:#eaf5ff}.menu button{color:#d60000}"""
+
+
+def cappie_url():
+    return "/cappie.jpg" if os.path.exists("cappie.jpg") else B.client.user.display_avatar.url
+
+
+FX_CSS = """.sky{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:-1}
+.sky i{position:absolute;left:-160px;font-style:normal;opacity:.55;animation:drift linear infinite}
+body{background-attachment:fixed}@keyframes drift{to{transform:translateX(calc(100vw + 320px))}}
+.gift{animation:shake 3s ease-in-out infinite}@keyframes shake{0%,80%,100%{rotate:0deg}85%{rotate:-7deg}90%{rotate:7deg}95%{rotate:-4deg}}
+.gift.open{animation:none}.gift.open:before{animation:lid .9s ease-out forwards}.gift.open:after{animation:bow .9s ease-out forwards}
+@keyframes lid{to{transform:translate(-40px,-55px) rotate(-22deg)}}@keyframes bow{to{transform:translate(50px,-50px) rotate(30deg)}}
+.big{font-size:44px;font-weight:800;margin:0}.theme{margin-left:auto;background:none;padding:4px 8px;font-size:22px}
+.top5{width:calc(100% - 32px);max-width:620px;margin:0 auto 40px;padding:18px;background:#fff;border-radius:24px}
+.top5 p{display:flex;justify-content:space-between;gap:12px;margin:6px 0}
+@media(min-width:1200px){.top5{position:fixed;right:24px;top:100px;width:260px}}
+html.dark body{color:#e8ecff;background:#0e1230 radial-gradient(#ffffff55 1px,transparent 1px) 0 0/46px 46px fixed}
+html.dark nav{background:#1c2460}html.dark :is(main,.top5,.menu){background:#1a2050;box-shadow:none}
+html.dark :is(.menu a,.menu button,a,small){color:#bfd0ff}html.dark .menu button{color:#ff8a8a}
+html.dark .menu a:hover,html.dark .menu button:hover{background:#28306b}html.dark .b,html.dark main button{background:#4a86e8;color:#fff}
+html.dark nav .in{color:#24305e}html.dark .warn{color:#ff8a8a}html.dark .ad{color:#fff}
+html.dark .sky i{opacity:.18}html.dark .sky:after{content:"🌙";position:absolute;left:6vw;top:90px;font-size:60px}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01s!important;animation-iteration-count:1!important}.sky i{display:none}}"""
+
+SKY = '<div class="sky">' + "".join(
+    f'<i style="top:{t}vh;font-size:{z}px;animation-duration:{d}s;animation-delay:-{w}s">☁️</i>'
+    for t, z, d, w in ((12, 90, 60, 5), (30, 55, 85, 40), (55, 120, 70, 25), (72, 70, 95, 70), (86, 45, 55, 15))) + "</div>"
+
+JS = """<script>
+const root=document.documentElement;
+function theme(){const d=root.classList.toggle('dark');try{localStorage.t=d?'d':'l'}catch(e){}}
+for(const el of document.querySelectorAll('[data-count]')){const end=+el.dataset.count,t0=performance.now();
+(function step(t){const k=Math.min(1,(t-t0)/1500);el.textContent=Math.round(end*k).toLocaleString('pt-BR');
+if(k<1)requestAnimationFrame(step)})(t0)}
+const c=document.querySelector('[data-reset]');
+if(c){const tick=()=>{const s=Math.max(0,Math.floor(c.dataset.reset-Date.now()/1000));
+c.textContent=[s/3600,s/60%60,s%60].map(n=>String(Math.floor(n)).padStart(2,'0')).join(':');
+if(!s)location.href='/'};tick();setInterval(tick,1000)}
+</script>"""
+
+
+def countdown():
+    now = datetime.now(timezone(timedelta(hours=-3)))
+    reset = int((now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    return f'<p>Próximo daily em <b data-reset="{reset}"></b></p>'
+
+
+def yesterday():
+    return str((datetime.now(timezone(timedelta(hours=-3))) - timedelta(days=1)).date())
+
+
+async def top5():
+    rows = ""
+    best = sorted(B.store.aura.items(), key=lambda t: t[1]["total"], reverse=True)[:5]
+    for k, (uid, a) in enumerate(best, 1):
+        u = B.client.get_user(uid)
+        if not u:
+            try:
+                u = await B.client.fetch_user(uid)
+            except discord.HTTPException:
+                pass
+        rows += (f"<p><span>{k}. {html.escape(u.display_name if u else 'Alguém')}</span>"
+                 f"<b>{B.fmt_num(a['total'])}</b></p>")
+    return f'<aside class="top5"><b>🏆 Top 5 de nuvens</b>{rows}</aside>' if rows else ""
+
+
+def page(body: str, user: dict = None, opened: bool = False, extra: str = ""):
+    right = '<a class="in" href="/login">Login</a>'
+    if user:
+        right = f'''<details class="me"><summary><img src="{html.escape(user["a"])}" alt="">
+<span>{html.escape(user["n"])} ▾</span></summary><div class="menu"><a href="/">🎁 Prêmio diário</a>
+<a href="{html.escape(SPONSORS[0][2])}" target="_blank" rel="noopener">⭐ Servidor patrocinador</a>
+<a href="/login?trocar=1">🔁 Trocar de conta</a>
+<form method="post" action="/logout"><button>🚪 Sair da conta</button></form></div></details>'''
     return web.Response(content_type="text/html", text=f'''<!doctype html><html lang="pt-BR"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Daily da Cappie</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;800&family=Pacifico&display=swap">
-<style>{CSS}</style><nav><a href="/">☁️ Cappie</a>{right}</nav>
-<main><h1>Prêmio diário</h1><div class="gift"></div>{body}
-<small>Um resgate por dia, uma conta por pessoa.</small></main></html>''')
+<style>{CSS}{MENU_CSS}{FX_CSS}</style>
+<script>try{{if(localStorage.t==='d'||(!localStorage.t&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark')}}catch(e){{}}</script><nav><a class="brand" href="/"><img src="{cappie_url()}" alt="">Cappie</a><button class="theme" onclick="theme()" aria-label="Modo noturno">🌓</button>{right}</nav>{SKY}
+<main><h1>Prêmio diário</h1><div class="gift{' open' if opened else ''}"></div>{body}
+<small>Um resgate por dia, uma conta por pessoa. No 7º dia seguido o prêmio dobra.</small></main>{extra}{JS}</html>''')
 
 
 def sponsor_links():
@@ -73,16 +153,58 @@ def sponsor_links():
     return out
 
 
+API = "https://discord.com/api/v10"
+MONTH = 30 * 86400
+
+
+def session(req):
+    data = read(req.cookies.get("s", ""))
+    try:
+        return json.loads(base64.urlsafe_b64decode(data)) if data else None
+    except ValueError:
+        return None
+
+
+async def check_vip(token):
+    """True/False se é membro de um patrocinador; None se o login venceu."""
+    async with aiohttp.ClientSession() as s:
+        async with s.get(API + "/users/@me/guilds", headers={"Authorization": "Bearer " + token}) as r:
+            if r.status == 401:
+                return None
+            guilds = await r.json()
+    if not isinstance(guilds, list):
+        raise web.HTTPServiceUnavailable(text="O Discord pediu um tempinho. Recarregue a página.")
+    return any(g["id"] == p[0] for g in guilds for p in SPONSORS)
+
+
 async def home(req):
-    return page('<p class="warn">Você precisa entrar na sua conta do Discord antes de receber o seu prêmio!</p>'
-                '<a class="b" href="/login">Entrar com Discord</a>' + sponsor_links())
+    user = session(req)
+    if not user:
+        return page('<p class="warn">Você precisa entrar na sua conta do Discord antes de receber o seu prêmio!</p>'
+                    '<a class="b" href="/login">Entrar com Discord</a>' + sponsor_links())
+    vip = await check_vip(user["t"])
+    if vip is None:
+        raise web.HTTPFound("/login")
+    st, uid = B.store, int(user["i"])
+    body = f"<p>☁️ Você tem <b>{B.fmt_num(await st.claim_aura(uid))}</b> nuvens.</p>"
+    last = st.daily.get(uid)
+    days = st.streak.get(uid, 0) if last in (B.today_br(), yesterday()) else 0
+    body += f"<p>🔥 Sequência: <b>{days}</b> dia(s). Faltam {7 - days % 7} para o prêmio dobrado.</p>"
+    if last == B.today_br():
+        body += "<p>Você já pegou hoje. Volte amanhã!</p>" + countdown()
+    else:
+        body += '<form method="post" action="/claim"><button>Pegar minhas nuvens</button></form>'
+    body += f"<p>Bônus de {BONUS}x ativo!</p>" if vip else sponsor_links()
+    return page(body, user, extra=await top5())
 
 
 async def login(req):
     state = secrets.token_urlsafe(16)
-    r = web.HTTPFound("https://discord.com/oauth2/authorize?" + urlencode({
-        "client_id": B.client.application_id, "redirect_uri": SITE_URL + "/callback",
-        "response_type": "code", "scope": "identify guilds", "state": state}))
+    params = {"client_id": B.client.application_id, "redirect_uri": SITE_URL + "/callback",
+              "response_type": "code", "scope": "identify guilds", "state": state}
+    # quem já autorizou entra direto, sem a tela de confirmação
+    params["prompt"] = "consent" if "trocar" in req.query else "none"
+    r = web.HTTPFound("https://discord.com/oauth2/authorize?" + urlencode(params))
     r.set_cookie("state", state, max_age=600, httponly=True, secure=True, samesite="Lax")
     return r
 
@@ -93,48 +215,62 @@ async def callback(req):
         raise web.HTTPFound("/")
     form = {"grant_type": "authorization_code", "code": code, "redirect_uri": SITE_URL + "/callback",
             "client_id": str(B.client.application_id), "client_secret": SECRET}
-    api = "https://discord.com/api/v10"
     async with aiohttp.ClientSession() as s:
-        async with s.post(api + "/oauth2/token", data=form) as r:
+        async with s.post(API + "/oauth2/token", data=form) as r:
             token = (await r.json()).get("access_token")
         if not token:
             return page('<p>O Discord não confirmou o login.</p><a href="/login">Tentar de novo</a>')
-        auth = {"Authorization": "Bearer " + token}
-        async with s.get(api + "/users/@me", headers=auth) as r:
-            user = await r.json()
-        async with s.get(api + "/users/@me/guilds", headers=auth) as r:
-            guilds = await r.json()
-    if "id" not in user or not isinstance(guilds, list):
+        async with s.get(API + "/users/@me", headers={"Authorization": "Bearer " + token}) as r:
+            u = await r.json()
+    if "id" not in u:
         return page('<p>Não consegui ler sua conta.</p><a href="/login">Tentar de novo</a>')
-    vip = int(any(g["id"] == p[0] for g in guilds for p in SPONSORS))
-    bonus = f"<p>Bônus de {BONUS}x ativo!</p>" if vip else sponsor_links()
-    res = page('<form method="post" action="/claim"><button>Pegar minhas nuvens</button></form>' + bonus,
-               user["username"])
-    res.set_cookie("s", sign(f"{user['id']}:{B.today_br()}:{vip}"), max_age=3600,
+    avatar_url = (f"https://cdn.discordapp.com/avatars/{u['id']}/{u['avatar']}.png?size=80" if u.get("avatar")
+                  else "https://cdn.discordapp.com/embed/avatars/0.png")
+    data = {"i": u["id"], "n": u["username"], "a": avatar_url, "t": token}
+    res = web.HTTPFound("/")
+    res.set_cookie("s", sign(base64.urlsafe_b64encode(json.dumps(data).encode()).decode()), max_age=MONTH,
                    httponly=True, secure=True, samesite="Lax")
     return res
 
 
+async def logout(req):
+    res = web.HTTPFound("/")
+    res.del_cookie("s")
+    return res
+
+
+async def picture(req):
+    return web.FileResponse("cappie.jpg")
+
+
 async def claim(req):
-    data = read(req.cookies.get("s", ""))
-    if not data:
+    user = session(req)
+    if not user:
         raise web.HTTPFound("/login")
-    uid, day, vip = data.split(":")
-    uid, today, st = int(uid), B.today_br(), B.store
-    if day != today:
+    vip = await check_vip(user["t"])
+    if vip is None:
         raise web.HTTPFound("/login")
+    uid, today, st = int(user["i"]), B.today_br(), B.store
     if st.off:
-        return page("<p>A Cappie está desligada agora. Volte mais tarde.</p>")
+        return page("<p>A Cappie está desligada agora. Volte mais tarde.</p>", user)
     if st.daily.get(uid) == today:
-        return page("<p>Você já pegou hoje. Volte amanhã!</p>")
-    st.daily[uid] = today  # marca antes de qualquer await: impede resgate em dobro
+        return page("<p>Você já pegou hoje. Volte amanhã!</p>" + countdown(), user)
+    days = st.streak.get(uid, 0) + 1 if st.daily.get(uid) == yesterday() else 1
+    st.daily[uid], st.streak[uid] = today, days  # marca antes do próximo await: impede resgate em dobro
     gain = random.randint(1000, 5000)
-    if vip == "1":
+    if vip:
         gain = int(gain * BONUS)
+    if days % 7 == 0:
+        gain *= 2
     total = await st.add_aura(uid, gain)
     await st._exec("INSERT INTO bot_state (key, value) VALUES ($1, $2) "
                    "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", f"daily:{uid}", today)
-    return page(f"<p>Você ganhou <b>{B.fmt_num(gain)}</b> nuvens.</p><p>Total: {B.fmt_num(total)}</p>")
+    await st._exec("INSERT INTO bot_state (key, value) VALUES ($1, $2) "
+                   "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", f"streak:{uid}", str(days))
+    extra_msg = "<p>🎉 Sétimo dia seguido: prêmio dobrado!</p>" if days % 7 == 0 else ""
+    return page(f'<p class="big">+<span data-count="{gain}">{B.fmt_num(gain)}</span> ☁️</p>{extra_msg}'
+                f"<p>Total: {B.fmt_num(total)} nuvens</p><p>🔥 Sequência: {days} dia(s)</p>" + countdown(),
+                user, opened=True, extra=await top5())
 
 
 async def cmd_daily(ctx):
@@ -459,13 +595,15 @@ HELP = ("**Fale comigo:** me marque ou responda uma mensagem minha. Comandos com
 # ---------------------------------------------------------------- ligação com o bot
 async def start():
     st = B.store
-    st.daily = {}
+    st.daily, st.streak = {}, {}
     if st.pool:
         await st._exec("CREATE TABLE IF NOT EXISTS marriages (a BIGINT PRIMARY KEY, b BIGINT NOT NULL)")
         for r in await st.pool.fetch("SELECT a, b FROM marriages"):
             married[r["a"]] = r["b"]
         for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'daily:%'"):
             st.daily[int(r["key"][6:])] = r["value"]
+        for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'streak:%'"):
+            st.streak[int(r["key"][7:])] = int(r["value"])
         for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'love:%'"):
             _, x, y = r["key"].split(":")
             love[(int(x), int(y))] = int(r["value"])
@@ -474,7 +612,8 @@ async def start():
     if SITE_URL and SECRET:
         app = web.Application()
         app.add_routes([web.get("/", home), web.get("/login", login),
-                        web.get("/callback", callback), web.post("/claim", claim)])
+                        web.get("/callback", callback), web.post("/claim", claim),
+                        web.post("/logout", logout), web.get("/cappie.jpg", picture)])
         runner = web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "8080"))).start()
