@@ -1,0 +1,560 @@
+"""Novidades: daily no site, RP, casamento e imagens de ship/tops."""
+import asyncio, base64, hashlib, hmac, html, io, os, random, secrets
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
+
+import aiohttp, discord
+from aiohttp import web
+from discord import app_commands
+from PIL import Image, ImageDraw, ImageFont
+
+B = None  # módulo bot.py
+SITE_URL = os.getenv("SITE_URL", "").rstrip("/")
+SECRET = os.getenv("DISCORD_CLIENT_SECRET", "")
+# SPONSORS="id_do_servidor|Nome|https://discord.gg/convite;outro_id|Nome|link"
+SPONSORS = [p for p in (s.split("|") for s in os.getenv("SPONSORS", "").split(";")) if len(p) == 3]
+PRICE, BONUS = 25_000, 2.5
+# patrocinador fixo; o ID vem do link do ícone do servidor
+MAIN_ID = "1568321888013258755"
+MAIN_ICON = f"https://cdn.discordapp.com/icons/{MAIN_ID}/a_b090c1f1c38d7dce97aabbe71c64ef1d.gif?size=256"
+if not any(p[0] == MAIN_ID for p in SPONSORS):
+    SPONSORS.insert(0, [MAIN_ID, "nosso servidor patrocinador", "https://discord.gg/KzETrpyHBh"])
+married: dict[int, int] = {}
+
+
+# ---------------------------------------------------------------- site do daily
+def sign(data: str) -> str:
+    return data + "." + hmac.new(SECRET.encode(), data.encode(), hashlib.sha256).hexdigest()
+
+
+def read(token: str):
+    data = token.rpartition(".")[0]
+    return data if data and hmac.compare_digest(sign(data).encode(), token.encode()) else None
+
+
+CSS = """*{box-sizing:border-box}body{margin:0;min-height:100vh;font:17px/1.6 'Nunito',sans-serif;color:#24305e;
+background:#eaf5ff radial-gradient(#cfe6fb 2px,transparent 2px) 0 0/28px 28px}
+nav{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 5vw;background:#4a86e8;
+color:#fff;font-weight:800;box-shadow:0 3px 12px #24305e33}nav a{color:#fff;text-decoration:none}
+nav .in{background:#fff;color:#24305e;padding:8px 20px;border-radius:99px}
+main{max-width:620px;margin:40px auto;padding:36px 24px;background:#fff;border-radius:32px;text-align:center;
+box-shadow:0 10px 0 #bcdcf8;width:calc(100% - 32px)}h1{font:700 clamp(36px,8vw,56px)/1.1 'Pacifico',cursive;
+color:#4a86e8;margin:0 0 16px}.cloud{font-size:96px;line-height:1.2}
+button,.b{display:inline-block;border:0;border-radius:99px;padding:14px 34px;background:#24305e;color:#fff;
+font:800 18px 'Nunito',sans-serif;cursor:pointer;text-decoration:none}a{color:#2456a6}
+.vip{margin-top:28px;padding:18px;border-radius:20px;background:#24305e;color:#fff}.vip a{color:#bfe0ff}
+small{display:block;margin-top:20px;color:#5b678f}.warn{color:#d60000}
+.gift{position:relative;width:130px;height:120px;margin:56px auto 30px;border-radius:8px;box-shadow:0 14px 28px #24305e55;
+background:linear-gradient(90deg,transparent 54px,#d62828 54px 76px,transparent 76px),#8cc4ff}
+.gift:before{content:"";position:absolute;left:-8px;right:-8px;top:-8px;height:28px;border-radius:6px;
+background:linear-gradient(90deg,transparent 62px,#d62828 62px 84px,transparent 84px),#6fb0f7}
+.gift:after{content:"🎀";position:absolute;left:0;right:0;top:-62px;font-size:56px}
+.ad{display:flex;align-items:center;gap:16px;margin-top:24px;padding:14px;border-radius:18px;text-align:left;
+text-decoration:none;color:#fff;background:linear-gradient(110deg,#171a4a,#3552c9)}.ad b{color:#d8ff4f}
+.ad img,.ad i{width:72px;height:72px;border-radius:50%;flex:none;font:40px/72px sans-serif;text-align:center}"""
+
+
+def page(body: str, user: str = ""):
+    right = f"<span>Oi, {html.escape(user)}</span>" if user else '<a class="in" href="/login">Login</a>'
+    return web.Response(content_type="text/html", text=f'''<!doctype html><html lang="pt-BR"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Daily da Cappie</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;800&family=Pacifico&display=swap">
+<style>{CSS}</style><nav><a href="/">☁️ Cappie</a>{right}</nav>
+<main><h1>Prêmio diário</h1><div class="gift"></div>{body}
+<small>Um resgate por dia, uma conta por pessoa.</small></main></html>''')
+
+
+def sponsor_links():
+    out = ""
+    for sid, name, url in SPONSORS:
+        icon = f'<img src="{MAIN_ICON}" alt="">' if sid == MAIN_ID else "<i>☁️</i>"
+        out += (f'<a class="ad" href="{html.escape(url)}" target="_blank" rel="noopener">{icon}'
+                f'<span><b>Clique para entrar no {html.escape(name)}</b><br>{BONUS}x de nuvens no daily!</span></a>')
+    return out
+
+
+async def home(req):
+    return page('<p class="warn">Você precisa entrar na sua conta do Discord antes de receber o seu prêmio!</p>'
+                '<a class="b" href="/login">Entrar com Discord</a>' + sponsor_links())
+
+
+async def login(req):
+    state = secrets.token_urlsafe(16)
+    r = web.HTTPFound("https://discord.com/oauth2/authorize?" + urlencode({
+        "client_id": B.client.application_id, "redirect_uri": SITE_URL + "/callback",
+        "response_type": "code", "scope": "identify guilds", "state": state}))
+    r.set_cookie("state", state, max_age=600, httponly=True, secure=True, samesite="Lax")
+    return r
+
+
+async def callback(req):
+    code = req.query.get("code")
+    if not code or not req.query.get("state") or req.query.get("state") != req.cookies.get("state"):
+        raise web.HTTPFound("/")
+    form = {"grant_type": "authorization_code", "code": code, "redirect_uri": SITE_URL + "/callback",
+            "client_id": str(B.client.application_id), "client_secret": SECRET}
+    api = "https://discord.com/api/v10"
+    async with aiohttp.ClientSession() as s:
+        async with s.post(api + "/oauth2/token", data=form) as r:
+            token = (await r.json()).get("access_token")
+        if not token:
+            return page('<p>O Discord não confirmou o login.</p><a href="/login">Tentar de novo</a>')
+        auth = {"Authorization": "Bearer " + token}
+        async with s.get(api + "/users/@me", headers=auth) as r:
+            user = await r.json()
+        async with s.get(api + "/users/@me/guilds", headers=auth) as r:
+            guilds = await r.json()
+    if "id" not in user or not isinstance(guilds, list):
+        return page('<p>Não consegui ler sua conta.</p><a href="/login">Tentar de novo</a>')
+    vip = int(any(g["id"] == p[0] for g in guilds for p in SPONSORS))
+    bonus = f"<p>Bônus de {BONUS}x ativo!</p>" if vip else sponsor_links()
+    res = page('<form method="post" action="/claim"><button>Pegar minhas nuvens</button></form>' + bonus,
+               user["username"])
+    res.set_cookie("s", sign(f"{user['id']}:{B.today_br()}:{vip}"), max_age=3600,
+                   httponly=True, secure=True, samesite="Lax")
+    return res
+
+
+async def claim(req):
+    data = read(req.cookies.get("s", ""))
+    if not data:
+        raise web.HTTPFound("/login")
+    uid, day, vip = data.split(":")
+    uid, today, st = int(uid), B.today_br(), B.store
+    if day != today:
+        raise web.HTTPFound("/login")
+    if st.off:
+        return page("<p>A Cappie está desligada agora. Volte mais tarde.</p>")
+    if st.daily.get(uid) == today:
+        return page("<p>Você já pegou hoje. Volte amanhã!</p>")
+    st.daily[uid] = today  # marca antes de qualquer await: impede resgate em dobro
+    gain = random.randint(1000, 5000)
+    if vip == "1":
+        gain = int(gain * BONUS)
+    total = await st.add_aura(uid, gain)
+    await st._exec("INSERT INTO bot_state (key, value) VALUES ($1, $2) "
+                   "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", f"daily:{uid}", today)
+    return page(f"<p>Você ganhou <b>{B.fmt_num(gain)}</b> nuvens.</p><p>Total: {B.fmt_num(total)}</p>")
+
+
+async def cmd_daily(ctx):
+    if not SITE_URL or not SECRET:
+        return await ctx.send("O site do daily ainda não foi configurado.")
+    now = datetime.now(timezone(timedelta(hours=-3)))
+    reset = int((now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    got = B.store.daily.get(ctx.author.id) == B.today_br()
+    status = ("Você já pegou a de hoje. A próxima libera" if got
+              else "Sua recompensa está esperando! Se pegar agora, a próxima libera")
+    view = discord.ui.View()
+    view.add_item(discord.ui.Button(label="Resgatar Recompensa Diária", emoji="🎁", url=SITE_URL))
+    await ctx.send(f"☁️ **|** Resgate a sua **Recompensa Diária de Nuvens**! {status} em <t:{reset}:f> (<t:{reset}:R>).\n"
+                   "📜 **| Não se esqueça:** é proibido vender ou trocar nuvens por coisas com valor real "
+                   "e usar várias contas para pegar o daily.", view=view)
+
+
+# ---------------------------------------------------------------- RP
+RP = {"soco": ("punch", "deu um soco em", "👊"), "tapa": ("slap", "deu um tapa em", "🖐️"),
+      "beijar": ("kiss", "beijou", "💋"), "abraçar": ("hug", "abraçou", "🤗"),
+      "cafune": ("pat", "fez cafuné em", "💆"), "morder": ("bite", "mordeu", "😬")}
+
+
+async def cmd_rp(ctx, kind, target):
+    if target.id == ctx.author.id:
+        return await ctx.send("Escolha outra pessoa.", ephemeral=True)
+    if not await B.guard(ctx):
+        return
+    api, verb, emoji = RP[kind]
+    async with ctx.thinking():
+        e = discord.Embed(description=f"{emoji} {ctx.author.mention} {verb} {target.mention}!", color=0x7DB7F0)
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as s:
+                async with s.get(f"https://nekos.best/api/v2/{api}",
+                                 headers={"User-Agent": "CappieBot"}) as r:
+                    e.set_image(url=(await r.json())["results"][0]["url"])
+        except Exception as ex:
+            print("Erro no GIF:", ex)
+    if await add_love(ctx.author.id, target.id, kind):
+        e.set_footer(text="💞 O casal ganhou pontos de afinidade!")
+    await ctx.send(embed=e)
+
+
+# ---------------------------------------------------------------- casamento
+async def save_pair(a, b):
+    for x, y in ((a, b), (b, a)):
+        await B.store._exec("INSERT INTO marriages (a, b) VALUES ($1, $2) ON CONFLICT (a) DO NOTHING", x, y)
+
+
+class Proposal(discord.ui.View):
+    def __init__(self, a, b):
+        super().__init__(timeout=120)
+        self.a, self.b, self.message = a, b, None
+
+    def close(self):
+        B.busy.difference_update((self.a.id, self.b.id))
+        self.stop()
+
+    @discord.ui.button(label="Aceitar", emoji="💍", style=discord.ButtonStyle.success)
+    async def yes(self, i, _):
+        if i.user.id != self.b.id:
+            return await i.response.send_message("Esse pedido não é para você.", ephemeral=True)
+        if self.is_finished():
+            return
+        self.stop()
+        ids, st = (self.a.id, self.b.id), B.store
+        try:
+            await i.response.defer()
+            poor = [u for u in ids if await st.claim_aura(u) < PRICE]
+            if poor or any(u in married for u in ids):
+                return await i.message.edit(content="💔 Cancelado: faltam nuvens ou alguém já casou.", view=None)
+            married[ids[0]], married[ids[1]] = ids[1], ids[0]
+            love[tuple(sorted(ids))] = 0
+            for u in ids:
+                await st.add_aura(u, -PRICE)
+            await save_pair(*ids)
+            await i.message.edit(content=f"💒 {self.a.mention} e {self.b.mention} se casaram!", view=None)
+        finally:
+            self.close()
+
+    @discord.ui.button(label="Recusar", style=discord.ButtonStyle.danger)
+    async def no(self, i, _):
+        if i.user.id not in (self.a.id, self.b.id):
+            return await i.response.send_message("Esse pedido não é para você.", ephemeral=True)
+        await i.response.edit_message(content="💔 Pedido recusado.", view=None)
+        self.close()
+
+    async def on_timeout(self):
+        self.close()
+        if self.message:
+            await self.message.edit(content="⏰ O pedido expirou.", view=None)
+
+
+async def cmd_casar(ctx, other):
+    me = ctx.author
+    if other.bot or other.id == me.id:
+        return await ctx.send("Escolha outra pessoa.", ephemeral=True)
+    if me.id in married or other.id in married:
+        return await ctx.send("Uma das pessoas já é casada.", ephemeral=True)
+    if me.id in B.busy or other.id in B.busy:
+        return await ctx.send("Uma das pessoas está em um desafio.", ephemeral=True)
+    if min(await B.store.claim_aura(me.id), await B.store.claim_aura(other.id)) < PRICE:
+        return await ctx.send(f"Cada um precisa ter {B.fmt_num(PRICE)} nuvens.", ephemeral=True)
+    B.busy.update((me.id, other.id))
+    view = Proposal(me, other)
+    view.message = await ctx.send(
+        f"💍 {other.mention}, {me.mention} quer casar com você! Cada um paga {B.fmt_num(PRICE)} nuvens.",
+        view=view, ping=[other])
+
+
+async def cmd_divorciar(ctx):
+    other = married.pop(ctx.author.id, None)
+    if other is None:
+        return await ctx.send("Você não é casado(a).", ephemeral=True)
+    married.pop(other, None)
+    key = tuple(sorted((ctx.author.id, other)))
+    love.pop(key, None)
+    await B.store._exec("DELETE FROM bot_state WHERE key=$1", f"love:{key[0]}:{key[1]}")
+    await B.store._exec("DELETE FROM marriages WHERE a=$1 OR b=$1", ctx.author.id)
+    await ctx.send(f"💔 {ctx.author.mention} se divorciou de <@{other}>. As nuvens não voltam.")
+
+
+# ---------------------------------------------------------------- imagens
+def font(size):
+    return ImageFont.load_default(size=size)
+
+
+async def avatar(user, size):
+    try:
+        raw = await user.display_avatar.replace(size=256, static_format="png").read()
+        img = Image.open(io.BytesIO(raw)).convert("RGB").resize((size, size))
+    except Exception:
+        img = Image.new("RGB", (size, size), "#7db7f0")
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, size, size), fill=255)
+    return img, mask
+
+
+def as_file(img, name):
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    buf.seek(0)
+    return discord.File(buf, name)
+
+
+def heart(d, x, y, r, color):
+    d.ellipse((x - 2 * r, y - r, x, y + r), fill=color)
+    d.ellipse((x, y - r, x + 2 * r, y + r), fill=color)
+    d.polygon([(x - 1.87 * r, y + .5 * r), (x + 1.87 * r, y + .5 * r), (x, y + 2.4 * r)], fill=color)
+
+
+async def cmd_ship(ctx, a, b):
+    if not await B.guard(ctx):
+        return
+    async with ctx.thinking():
+        wed = married.get(a.id) == b.id
+        pct = 100 if wed else B.stable_int("ship", *sorted([a.id, b.id]), mod=101)
+        img = Image.new("RGB", (900, 420), "#ffc2dd")
+        d = ImageDraw.Draw(img)
+        for row in range(8):
+            for col in range(16):
+                heart(d, col * 62 + (row % 2) * 31, row * 58, 7, "#ffadd0")
+        d.rounded_rectangle((25, 60, 875, 370), 40, fill="#f78fbd", outline="white", width=6)
+        heart(d, 450, 100, 62, "#e63970")
+        for user, x in ((a, 60), (b, 600)):
+            d.ellipse((x - 8, 82, x + 248, 338), fill="white")
+            av, mask = await avatar(user, 240)
+            img.paste(av, (x, 90), mask)
+        for x, y, r in ((330, 280, 16), (570, 285, 16), (60, 40, 14), (840, 40, 14), (450, 30, 10)):
+            heart(d, x, y, r, "#e63970")
+        d.rounded_rectangle((180, 345, 720, 405), 30, fill="#3b1f30", outline="white", width=5)
+        if pct:
+            d.rounded_rectangle((186, 351, 186 + max(48, 528 * pct // 100), 399), 24, fill="#ff2d75")
+        d.text((450, 375), f"{pct}%", font=font(38), fill="white", anchor="mm")
+        file = as_file(img, "ship.png")
+    mix = a.name[:(len(a.name) + 1) // 2] + b.name[len(b.name) // 2:]
+    phrase = ("Já são casados, amor garantido!" if wed else "Isso aí já é quase casamento!" if pct >= 80
+              else "Tem química no ar..." if pct >= 50 else "Vai precisar de um empurrãozinho." if pct >= 25
+              else "Melhor ficar só na amizade.")
+    text = (f"💞 **Hmmm, será que temos um novo casal aqui?** 💞\n`{a.name}` + `{b.name}` = ✨ `{mix}` ✨\n💗 {phrase}")
+    kw = {"file": file, "content": text, "allowed_mentions": B.NO_PINGS}
+    if ctx.message:
+        await ctx.message.reply(mention_author=False, **kw)
+    else:
+        await ctx.interaction.followup.send(**kw)
+
+
+class Top(discord.ui.View):
+    def __init__(self, title, rows, guild):
+        super().__init__(timeout=180)
+        self.title, self.rows, self.guild, self.n = title, rows, guild, 0
+        self.pages = max(1, (len(rows) + 4) // 5)
+
+    async def render(self):
+        img = Image.new("RGB", (800, 620), "#d9efff")
+        d = ImageDraw.Draw(img)
+        d.text((400, 50), self.title, font=font(44), fill="#1d2b53", anchor="mm")
+        for k, (uid, value) in enumerate(self.rows[self.n * 5:self.n * 5 + 5]):
+            y = 100 + k * 96
+            d.rounded_rectangle((30, y, 770, y + 84), 42, fill="white")
+            d.text((75, y + 42), f"#{self.n * 5 + k + 1}", font=font(30), fill="#2456a6", anchor="mm")
+            names, x = [], 125
+            for one in (uid if isinstance(uid, tuple) else (uid,)):
+                user = self.guild and self.guild.get_member(one) or B.client.get_user(one)
+                if not user:
+                    try:
+                        user = await B.client.fetch_user(one)
+                    except discord.HTTPException:
+                        pass
+                if user:
+                    av, mask = await avatar(user, 68)
+                    img.paste(av, (x, y + 8), mask)
+                    x += 50
+                names.append(user.display_name[:12 if isinstance(uid, tuple) else 20] if user else str(one))
+            d.text((x + 40, y + 42), " & ".join(names), font=font(28), fill="#1d2b53", anchor="lm")
+            d.text((735, y + 42), value, font=font(30), fill="#2456a6", anchor="rm")
+        d.text((400, 595), f"Página {self.n + 1}/{self.pages}", font=font(22), fill="#1d2b53", anchor="mm")
+        return as_file(img, "top.png")
+
+    async def turn(self, i, step):
+        await i.response.defer()
+        self.n = (self.n + step) % self.pages
+        await i.message.edit(attachments=[await self.render()])
+
+    @discord.ui.button(label="Anterior", emoji="⬅️")
+    async def prev(self, i, _):
+        await self.turn(i, -1)
+
+    @discord.ui.button(label="Próxima", emoji="➡️")
+    async def next(self, i, _):
+        await self.turn(i, 1)
+
+
+async def send_top(ctx, title, rows):
+    if not rows:
+        return await ctx.send("Ainda não tem ninguém nesse top.")
+    async with ctx.thinking():
+        view = Top(title, rows[:100], ctx.guild)
+        file = await view.render()
+    if ctx.message:
+        await ctx.message.reply(file=file, view=view, mention_author=False)
+    else:
+        await ctx.interaction.followup.send(file=file, view=view)
+
+
+async def top_nuvens(ctx):
+    items = sorted(B.store.aura.items(), key=lambda t: t[1]["total"], reverse=True)
+    await send_top(ctx, "Top de nuvens", [(u, B.fmt_num(a["total"])) for u, a in items])
+
+
+async def top_afeto(ctx):
+    await send_top(ctx, "Top de afeto", [(u, f"{s:+d}") for u, s in B.store.ranking(ctx.gid)])
+
+
+love: dict[tuple, int] = {}
+love_today: dict = {}
+LOVE = {"beijar": 15, "abraçar": 10, "cafune": 10, "morder": 5}
+
+
+async def add_love(a, b, kind):
+    if married.get(a) != b or kind not in LOVE:
+        return 0
+    key = tuple(sorted((a, b)))
+    day, got = love_today.get(key, (B.today_br(), 0))
+    got = got if day == B.today_br() else 0
+    gain = min(LOVE[kind], 100 - got)
+    if gain:
+        love_today[key] = (B.today_br(), got + gain)
+        love[key] = love.get(key, 0) + gain
+        await B.store._exec("INSERT INTO bot_state (key, value) VALUES ($1, $2) ON CONFLICT (key) "
+                            "DO UPDATE SET value = EXCLUDED.value", f"love:{key[0]}:{key[1]}", str(love[key]))
+    return gain
+
+
+async def cmd_marriage(ctx):
+    other = married.get(ctx.author.id)
+    if other is None:
+        return await ctx.send("Você ainda não é casado(a). Use `/marry`.", ephemeral=True)
+    pts = love.get(tuple(sorted((ctx.author.id, other))), 0)
+    e = discord.Embed(title="💒 Casamento", color=0xFF5C9D, description=(
+        f"{ctx.author.mention} 💞 <@{other}>\n\n**Afinidade:** {pts} pontos\n**Nível:** {pts // 100 + 1}\n"
+        "Beijos, abraços, cafunés e mordidas dão pontos (até 100 por dia)."))
+    await ctx.send(embed=e)
+
+
+async def top_couples(ctx):
+    rows = sorted(love.items(), key=lambda t: t[1], reverse=True)
+    await send_top(ctx, "Top de casais", [(k, f"{v} pts") for k, v in rows])
+
+
+async def cmd_block(ctx, user, value: bool):
+    if not await B.require_owner(ctx):
+        return
+    if user.bot or B.is_owner(user):
+        return await ctx.send("Não dá para bloquear essa conta.", ephemeral=True)
+    await B.store.set_blocked(ctx.gid, user.id, value)
+    await ctx.send(f"{user.mention} foi {'bloqueado' if value else 'desbloqueado'}.")
+
+
+# inglês -> nome interno
+EN = {"help": "ajuda", "today": "hoje", "clouds": "nuvens", "duel": "duelo", "compliment": "elogiar",
+      "judge": "julgar", "mood": "humor", "profile": "perfil", "forget": "esquecer", "tod": "vd",
+      "whosaid": "quemdisse", "hangman": "forca", "guess": "letra", "remind": "lembrar", "mode": "modo",
+      "purge": "apagar", "nickname": "apelido", "memory": "memoria", "setclouds": "setnuvens",
+      "addclouds": "addnuvens", "topclouds": "topnuvens", "coinflip": "moeda", "dice": "dado",
+      "race": "cavalos", "potato": "batata", "rps": "jokenpo", "typing": "digitar", "quizbet": "quizaposta",
+      "give": "dar", "luck": "sorte", "setmood": "sethumor", "block": "bloquear", "unblock": "desbloquear",
+      "blocked": "bloqueados", "random": "aleatorio", "topaffection": "rank", "marry": "casar",
+      "divorce": "divorciar", "marriage": "casamento", "topcouples": "topcasais", "punch": "soco",
+      "slap": "tapa", "kiss": "beijar", "hug": "abraçar", "pat": "cafune", "bite": "morder"}
+
+HELP = ("**Fale comigo:** me marque ou responda uma mensagem minha. Comandos com `c!` ou `/`.\n\n"
+        "**Diversão:** `ship` `rate` `roast` `compliment` `duel` `judge`\n"
+        "**Jogos:** `tod` `quiz` `whosaid` `hangman` `guess`\n"
+        "**Apostas:** `coinflip` `dice` `race` `potato` `rps` `typing` `quizbet` `luck`\n"
+        "**Nuvens:** `daily` `clouds` `give` `topclouds`\n"
+        "**Casamento:** `marry` `marriage` `divorce` `topcouples`\n"
+        "**RP:** `hug` `kiss` `pat` `bite` `slap` `punch`\n"
+        "**Outros:** `profile` `mood` `topaffection` `forget` `remind` `today`")
+
+
+# ---------------------------------------------------------------- ligação com o bot
+async def start():
+    st = B.store
+    st.daily = {}
+    if st.pool:
+        await st._exec("CREATE TABLE IF NOT EXISTS marriages (a BIGINT PRIMARY KEY, b BIGINT NOT NULL)")
+        for r in await st.pool.fetch("SELECT a, b FROM marriages"):
+            married[r["a"]] = r["b"]
+        for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'daily:%'"):
+            st.daily[int(r["key"][6:])] = r["value"]
+        for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'love:%'"):
+            _, x, y = r["key"].split(":")
+            love[(int(x), int(y))] = int(r["value"])
+        for x, y in married.items():
+            love.setdefault(tuple(sorted((x, y))), 0)
+    if SITE_URL and SECRET:
+        app = web.Application()
+        app.add_routes([web.get("/", home), web.get("/login", login),
+                        web.get("/callback", callback), web.post("/claim", claim)])
+        runner = web.AppRunner(app)
+        await runner.setup()
+        await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "8080"))).start()
+        print(f"SITE DO DAILY ligado na porta {os.getenv('PORT', '8080')} ({SITE_URL})", flush=True)
+    else:
+        print(f"SITE DO DAILY desligado. SITE_URL definida: {bool(SITE_URL)} | "
+              f"DISCORD_CLIENT_SECRET definida: {bool(SECRET)}", flush=True)
+
+
+def slash(name, desc, fn, needs_user):
+    if needs_user:
+        async def cb(i: discord.Interaction, pessoa: discord.Member):
+            await fn(B.sctx(i), pessoa)
+    else:
+        async def cb(i: discord.Interaction):
+            await fn(B.sctx(i))
+    B.tree.add_command(app_commands.Command(name=name, description=desc, callback=cb))
+
+
+def setup(module):
+    global B
+    B = module
+    B.cmd_ship, B.cmd_rankaura, B.cmd_rank = cmd_ship, top_nuvens, top_afeto
+
+    solo = {"daily": cmd_daily, "divorciar": cmd_divorciar, "casamento": cmd_marriage, "topcasais": top_couples}
+    pair = {"casar": cmd_casar}
+    for kind in RP:
+        pair[kind] = lambda ctx, u, k=kind: cmd_rp(ctx, k, u)
+    for name, fn in solo.items():
+        slash(name, f"Comando {name}", fn, False)
+    for name, fn in pair.items():
+        slash(name, f"Comando {name}", fn, True)
+    slash("topafeto", "Top de afeto da Cappie", top_afeto, False)
+
+    B.cmd_bloquear = cmd_block
+    B.HELP_BASE = HELP
+    B.HELP_ADMIN = "**Admins:** `mode` `larp` `tsundere` `random` `say`"
+    B.HELP_OWNER = ("**Só a criadora:** `block` `unblock` `setmood` `setclouds` `addclouds` `nickname` "
+                    "`memory` `status` `purge`")
+    pt_en = {v: k for k, v in EN.items()}
+    pt_en["topafeto"] = "topaffection"
+    B.tree.remove_command("rank")  # fica só o topaffection
+    for c in list(B.tree.get_commands()):
+        if c.name in pt_en:
+            B.tree.remove_command(c.name)
+            c.name = pt_en[c.name]
+            B.tree.add_command(c)
+
+    original = B.handle_command
+
+    async def handle(message):
+        parts = message.content.strip().split()
+        first = parts[0].lower() if parts else ""
+        name = first[len(B.PREFIX):] if first.startswith(B.PREFIX) else ""
+        if name in EN:  # traduz o nome em inglês para o interno
+            name = EN[name]
+            message.content = B.PREFIX + name + message.content.strip()[len(parts[0]):]
+        name = {"abracar": "abraçar", "cafuné": "cafune", "beixar": "beijar"}.get(name, name)
+        if name not in solo and name not in pair and name != "topafeto":
+            return await original(message)
+        ctx = B.Ctx(guild=message.guild, channel=message.channel, author=message.author, message=message)
+        if message.guild and B.store.is_blocked(ctx.gid, ctx.author.id) and not B.is_owner(ctx.author):
+            return True
+        if name == "topafeto":
+            await top_afeto(ctx)
+        elif name in solo:
+            await solo[name](ctx)
+        else:
+            users = B.mentioned_users(message)
+            if users:
+                await pair[name](ctx, users[0])
+            else:
+                await ctx.send(f"Use: `c!{name} @pessoa`")
+        return True
+
+    B.handle_command = handle
+    hook = B.client.setup_hook
+
+    async def setup_hook():
+        await hook()  # conecta o banco primeiro
+        await start()
+
+    B.client.setup_hook = setup_hook
