@@ -1,5 +1,5 @@
 """Novidades: daily no site, RP, casamento e imagens de ship/tops."""
-import asyncio, base64, hashlib, hmac, html, io, json, os, random, secrets
+import asyncio, base64, hashlib, hmac, html, io, json, os, random, re, secrets
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
@@ -631,6 +631,70 @@ async def cmd_resetdaily(ctx, user):
     await ctx.send(f"🔄 O daily de {user.mention} foi resetado.")
 
 
+# ---------------------------------------------------------------- moderação
+PERMS = {"mute": "moderate_members", "unmute": "moderate_members", "ban": "ban_members"}
+
+
+async def moderate(ctx, action, member, minutes=10, reason="sem motivo"):
+    async def no(text):
+        await ctx.send(text, ephemeral=True)
+    if not ctx.guild:
+        return await no("Só funciona em servidor.")
+    perm = PERMS[action]
+    if not getattr(ctx.author.guild_permissions, perm):
+        return await no("Você não tem permissão para isso.")
+    if not getattr(ctx.guild.me.guild_permissions, perm):
+        return await no("Eu não tenho essa permissão no servidor.")
+    if member.id in (ctx.author.id, ctx.guild.me.id, ctx.guild.owner_id):
+        return await no("Não dá para fazer isso com essa pessoa.")
+    if ctx.author.id != ctx.guild.owner_id and member.top_role >= ctx.author.top_role:
+        return await no("Essa pessoa tem cargo igual ou maior que o seu.")
+    why = f"{ctx.author}: {reason}"[:500]
+    try:
+        if action == "ban":
+            await member.ban(reason=why, delete_message_seconds=0)
+            done = "foi banido(a) 🔨"
+        elif action == "mute":
+            minutes = max(1, min(minutes, 40320))
+            await member.timeout(timedelta(minutes=minutes), reason=why)
+            done = f"foi mutado(a) por {minutes} min 🔇"
+        else:
+            await member.timeout(None, reason=why)
+            done = "foi desmutado(a) 🔊"
+    except discord.HTTPException:
+        return await no("Não consegui. Meu cargo precisa estar acima do cargo dessa pessoa.")
+    await ctx.send(f"{member.mention} {done}\nMotivo: {reason}", allowed_mentions=B.NO_PINGS)
+
+
+def mod_slash():
+    async def mute(i: discord.Interaction, pessoa: discord.Member, minutos: int = 10, motivo: str = "sem motivo"):
+        await moderate(B.sctx(i), "mute", pessoa, minutos, motivo)
+
+    async def unmute(i: discord.Interaction, pessoa: discord.Member):
+        await moderate(B.sctx(i), "unmute", pessoa)
+
+    async def ban(i: discord.Interaction, pessoa: discord.Member, motivo: str = "sem motivo"):
+        await moderate(B.sctx(i), "ban", pessoa, reason=motivo)
+
+    for fn in (mute, unmute, ban):
+        B.tree.add_command(app_commands.Command(name=fn.__name__, description=f"Moderação: {fn.__name__}",
+                                                callback=fn))
+
+
+async def mod_prefix(ctx, action, args):
+    found = re.fullmatch(r"<@!?(\d+)>|(\d{15,20})", args[0]) if args else None
+    if not found or not ctx.guild:
+        return await ctx.send(f"Use: `c!{action} @pessoa`" + (" `minutos motivo`" if action == "mute" else ""))
+    try:
+        member = await ctx.guild.fetch_member(int(found[1] or found[2]))
+    except discord.HTTPException:
+        return await ctx.send("Não achei essa pessoa no servidor.")
+    rest, minutes = args[1:], 10
+    if action == "mute" and rest and rest[0].isdigit():
+        minutes, rest = int(rest[0]), rest[1:]
+    await moderate(ctx, action, member, minutes, " ".join(rest) or "sem motivo")
+
+
 # inglês -> nome interno
 EN = {"help": "ajuda", "today": "hoje", "clouds": "nuvens", "duel": "duelo", "compliment": "elogiar",
       "judge": "julgar", "mood": "humor", "profile": "perfil", "forget": "esquecer", "tod": "vd",
@@ -713,7 +777,7 @@ def setup(module):
 
     B.cmd_bloquear = cmd_block
     B.HELP_BASE = HELP
-    B.HELP_ADMIN = "**Admins:** `mode` `larp` `tsundere` `random` `say`"
+    B.HELP_ADMIN = "**Admins:** `mode` `larp` `tsundere` `random` `say` `mute` `unmute` `ban`"
     B.HELP_OWNER = ("**Só a criadora:** `block` `unblock` `setmood` `setclouds` `addclouds` `nickname` "
                     "`memory` `status` `purge` `resetdaily`")
     pt_en = {v: k for k, v in EN.items()}
@@ -725,6 +789,8 @@ def setup(module):
             c.name = pt_en[c.name]
             B.tree.add_command(c)
 
+    mod_slash()
+
     original = B.handle_command
 
     async def handle(message):
@@ -735,12 +801,14 @@ def setup(module):
             name = EN[name]
             message.content = B.PREFIX + name + message.content.strip()[len(parts[0]):]
         name = {"abracar": "abraçar", "cafuné": "cafune", "beixar": "beijar"}.get(name, name)
-        if name not in solo and name not in pair and name != "topafeto":
+        if name not in solo and name not in pair and name != "topafeto" and name not in PERMS:
             return await original(message)
         ctx = B.Ctx(guild=message.guild, channel=message.channel, author=message.author, message=message)
         if message.guild and B.store.is_blocked(ctx.gid, ctx.author.id) and not B.is_owner(ctx.author):
             return True
-        if name == "topafeto":
+        if name in PERMS:
+            await mod_prefix(ctx, name, parts[1:])
+        elif name == "topafeto":
             await top_afeto(ctx)
         elif name in solo:
             await solo[name](ctx)
