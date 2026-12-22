@@ -710,6 +710,7 @@ async def moderate(ctx, action, member, minutes=10, reason="sem motivo"):
     except discord.HTTPException:
         return await no("Não consegui. Meu cargo precisa estar acima do cargo dessa pessoa.")
     await ctx.send(f"{member.mention} {done}\nMotivo: {reason}", allowed_mentions=B.NO_PINGS)
+    await post(ctx.guild, "log_ch", f"🔨 {member} {done} por {ctx.author}. Motivo: {reason}")
 
 
 def mod_slash():
@@ -1058,6 +1059,7 @@ async def server(req):
         on = form.get("invites") == "1"
         (no_invites.add if on else no_invites.discard)(gid)
         await keep("invites", gid, int(on))
+        await save_form(B.client.get_guild(gid), form)
         note = "<p>✅ Salvo!</p>"
     options = "".join(f'<option {"selected" if m == B.store.get_mode(gid) else ""}>{m}</option>' for m in B.MODES)
     intro = hero("2699", "<b>Personalidade:</b> muda o jeito de falar da Cappie só neste servidor. "
@@ -1067,7 +1069,7 @@ async def server(req):
 <select name="mode">{options}</select></div><br>
 <div class="card"><div><b>Bloqueador de convites</b><small>Apaga convites de outros servidores</small></div>
 <input type="checkbox" name="invites" value="1" {"checked" if gid in no_invites else ""}></div><br>
-<button>Salvar</button></form>''')
+{server_form(B.client.get_guild(gid))}<button>Salvar</button></form>''')
 
 
 async def achievements_page(req):
@@ -1121,6 +1123,10 @@ async def ranking(req):
 
 
 HELP_PAGE = (
+    ("Básico", (("1f3d3", "ping", "Mostra se a bot está rápida."), ("1f5bc", "avatar", "Mostra a foto de alguém."),
+                ("1f464", "userinfo", "Dados de uma pessoa."), ("1f3f0", "serverinfo", "Dados do servidor."),
+                ("1f4ca", "poll", "Cria uma enquete."), ("1f9f9", "clear", "Apaga até 100 mensagens."),
+                ("26a0", "warn", "Dá um aviso."), ("1f4cb", "warnings", "Lista os avisos."))),
     ("Nuvens", (("2601", "daily", "Abre a recompensa diária."), ("1f4b0", "clouds", "Mostra seu saldo."),
                 ("1f91d", "give", "Dá nuvens para alguém."), ("1f3c6", "topclouds", "Ranking em imagem."),
                 ("1f6d2", "shop", "Abre a lojinha."), ("1f389", "giveaway", "Sorteia nuvens (administração)."))),
@@ -1148,6 +1154,188 @@ async def cmd_dashboard(ctx):
     await ctx.send("Configure a Cappie pelo site:", view=view)
 
 
+# ---------------------------------------------------------------- básico
+cfg: dict[int, dict] = {}
+MEMBERS = os.getenv("MEMBERS_INTENT") == "1"
+DANGER = ("administrator", "manage_guild", "manage_roles", "manage_channels", "manage_messages", "manage_webhooks",
+          "kick_members", "ban_members", "moderate_members", "mention_everyone")
+BASIC = ("ping", "avatar", "userinfo", "serverinfo", "poll", "clear", "warn", "warnings")
+
+
+def safe_role(role):
+    return (role and not role.is_default() and not role.managed and role < role.guild.me.top_role
+            and not any(getattr(role.permissions, p) for p in DANGER))
+
+
+async def post(guild, key, text):
+    channel = guild.get_channel(cfg.get(guild.id, {}).get(key) or 0)
+    if channel and text:
+        try:
+            await channel.send(text[:2000], allowed_mentions=discord.AllowedMentions(
+                users=True, roles=False, everyone=False))
+        except discord.HTTPException:
+            pass
+
+
+def fill(text, user, guild):
+    return (text or "").replace("{user}", user.mention).replace("{server}", guild.name).replace(
+        "{count}", str(guild.member_count))
+
+
+async def member_join(member):
+    conf = cfg.get(member.guild.id, {})
+    role = member.guild.get_role(conf.get("role") or 0)
+    if safe_role(role) and not member.bot:
+        try:
+            await member.add_roles(role, reason="Autorole")
+        except discord.HTTPException:
+            pass
+    await post(member.guild, "welcome_ch", fill(conf.get("welcome"), member, member.guild))
+
+
+async def member_leave(payload):
+    guild = B.client.get_guild(payload.guild_id)
+    if guild:
+        await post(guild, "leave_ch", fill(cfg.get(guild.id, {}).get("leave"), payload.user, guild))
+
+
+async def basic(ctx, name, member=None, text="", number=0):
+    guild, who = ctx.guild, member or ctx.author
+    async def no(msg):
+        await ctx.send(msg, ephemeral=True)
+    if name == "ping":
+        return await ctx.send(f"🏓 Pong! {round(B.client.latency * 1000)} ms")
+    if name == "avatar":
+        return await ctx.send(embed=discord.Embed(title=who.display_name).set_image(url=who.display_avatar.url))
+    if not guild:
+        return await no("Só funciona em servidor.")
+    if name in ("userinfo", "serverinfo"):
+        if name == "userinfo":
+            e = discord.Embed(title=str(who), color=0x7DB7F0).set_thumbnail(url=who.display_avatar.url)
+            e.add_field(name="ID", value=who.id)
+            e.add_field(name="Conta criada", value=f"<t:{int(who.created_at.timestamp())}:D>")
+            if getattr(who, "joined_at", None):
+                e.add_field(name="Entrou aqui", value=f"<t:{int(who.joined_at.timestamp())}:D>")
+        else:
+            e = discord.Embed(title=guild.name, color=0x7DB7F0)
+            e.add_field(name="Membros", value=guild.member_count)
+            e.add_field(name="Canais", value=len(guild.channels))
+            e.add_field(name="Cargos", value=len(guild.roles))
+            e.add_field(name="Criado em", value=f"<t:{int(guild.created_at.timestamp())}:D>")
+        return await ctx.send(embed=e)
+    if name == "poll":
+        if not text:
+            return await no("Escreva a pergunta: `c!poll vai ter evento?`")
+        msg = await ctx.channel.send(f"📊 **{text[:1800]}**\n— {ctx.author.display_name}",
+                                     allowed_mentions=B.NO_PINGS)
+        for emoji in ("👍", "👎"):
+            await msg.add_reaction(emoji)
+        return await no("Enquete criada!")
+    if name == "clear":
+        if not ctx.channel.permissions_for(ctx.author).manage_messages:
+            return await no("Você precisa de Gerenciar mensagens.")
+        if not 1 <= number <= 100:
+            return await no("Escolha de 1 a 100.")
+        try:
+            gone = await ctx.channel.purge(limit=number)
+        except discord.HTTPException:
+            return await no("Não consegui. Preciso de Gerenciar mensagens.")
+        await post(guild, "log_ch", f"🧹 {ctx.author} apagou {len(gone)} mensagens em {ctx.channel.mention}.")
+        return await ctx.channel.send(f"🧹 {len(gone)} mensagens apagadas.", delete_after=5)
+    if not ctx.author.guild_permissions.moderate_members:
+        return await no("Você precisa de Castigar membros.")
+    if not member:
+        return await no("Marque a pessoa.")
+    key = f"warns:{guild.id}:{who.id}"
+    old = await B.store.pool.fetchval("SELECT value FROM bot_state WHERE key=$1", key) if B.store.pool else None
+    warns = json.loads(old) if old else []
+    if name == "warn":
+        warns = (warns + [f"{B.today_br()} · {ctx.author}: {text or 'sem motivo'}"[:200]])[-20:]
+        await B.store._exec("INSERT INTO bot_state (key, value) VALUES ($1, $2) ON CONFLICT (key) "
+                            "DO UPDATE SET value = EXCLUDED.value", key, json.dumps(warns))
+        msg = f"⚠️ {who.mention} recebeu um aviso ({len(warns)}). Motivo: {text or 'sem motivo'}"
+        await post(guild, "log_ch", msg)
+        return await ctx.send(msg)
+    await no("\n".join(warns)[-1900:] or "Nenhum aviso.")
+
+
+def basic_slash():
+    async def ping(i: discord.Interaction):
+        await basic(B.sctx(i), "ping")
+
+    async def avatar(i: discord.Interaction, pessoa: discord.Member = None):
+        await basic(B.sctx(i), "avatar", pessoa)
+
+    async def userinfo(i: discord.Interaction, pessoa: discord.Member = None):
+        await basic(B.sctx(i), "userinfo", pessoa)
+
+    async def serverinfo(i: discord.Interaction):
+        await basic(B.sctx(i), "serverinfo")
+
+    async def poll(i: discord.Interaction, pergunta: str):
+        await basic(B.sctx(i), "poll", text=pergunta)
+
+    async def clear(i: discord.Interaction, quantidade: int):
+        await i.response.defer(ephemeral=True)
+        await basic(B.sctx(i), "clear", number=quantidade)
+
+    async def warn(i: discord.Interaction, pessoa: discord.Member, motivo: str = ""):
+        await basic(B.sctx(i), "warn", pessoa, motivo)
+
+    async def warnings(i: discord.Interaction, pessoa: discord.Member):
+        await basic(B.sctx(i), "warnings", pessoa)
+
+    for fn in (ping, avatar, userinfo, serverinfo, poll, clear, warn, warnings):
+        B.tree.add_command(app_commands.Command(name=fn.__name__, description=fn.__name__, callback=fn))
+
+
+async def basic_prefix(ctx, name, args):
+    member, found = None, re.fullmatch(r"<@!?(\d+)>|(\d{15,20})", args[0]) if args else None
+    if found and ctx.guild:
+        try:
+            member, args = await ctx.guild.fetch_member(int(found[1] or found[2])), args[1:]
+        except discord.HTTPException:
+            return await ctx.send("Não achei essa pessoa.")
+    number = int(args[0]) if args and args[0].isdigit() and len(args[0]) < 5 else 0
+    await basic(ctx, name, member, " ".join(args), number)
+
+
+def server_form(guild):
+    conf = cfg.get(guild.id, {})
+
+    def select(name, items):
+        opts = "".join(f'<option value="{x.id}" {"selected" if conf.get(name) == x.id else ""}>'
+                       f'{html.escape(x.name)}</option>' for x in items)
+        return f'<select name="{name}"><option value="">Desligado</option>{opts}</select>'
+
+    def block(title, about, control):
+        return f'<div class="card"><div style="white-space:normal"><b>{title}</b><small>{about}</small></div>{control}</div><br>'
+
+    def area(name, hint):
+        return (f'<textarea name="{name}" maxlength="500" rows="3" style="width:100%;border-radius:10px;padding:10px" '
+                f'placeholder="{hint}">{html.escape(conf.get(name, ""))}</textarea><br><br>')
+
+    warn = "" if MEMBERS else "<p>⚠️ Boas-vindas, despedida e autorole precisam do Server Members Intent ligado.</p>"
+    return (warn + block("Canal de boas-vindas", "Use {user}, {server} e {count} no texto.",
+                         select("welcome_ch", guild.text_channels)) + area("welcome", "Bem-vindo, {user}!")
+            + block("Canal de despedida", "Avisa quando alguém sai.", select("leave_ch", guild.text_channels))
+            + area("leave", "{user} saiu do {server}.")
+            + block("Autorole", "Cargo dado a quem entra. Cargos com poder de moderação não aparecem.",
+                    select("role", [r for r in guild.roles if safe_role(r)]))
+            + block("Registro", "Recebe avisos, punições e limpezas.", select("log_ch", guild.text_channels)))
+
+
+async def save_form(guild, form):
+    def pick(name, ok):
+        value = form.get(name, "")
+        return int(value) if value.isdigit() and ok(int(value)) else 0
+    channel = lambda i: any(c.id == i for c in guild.text_channels)
+    cfg[guild.id] = {"welcome_ch": pick("welcome_ch", channel), "leave_ch": pick("leave_ch", channel),
+                     "log_ch": pick("log_ch", channel), "role": pick("role", lambda i: safe_role(guild.get_role(i))),
+                     "welcome": form.get("welcome", "")[:500], "leave": form.get("leave", "")[:500]}
+    await keep("cfg", guild.id, cfg[guild.id])
+
+
 # inglês -> nome interno
 EN = {"help": "ajuda", "today": "hoje", "clouds": "nuvens", "duel": "duelo", "compliment": "elogiar",
       "judge": "julgar", "mood": "humor", "profile": "perfil", "forget": "esquecer", "tod": "vd",
@@ -1168,6 +1356,7 @@ HELP = ("**Fale comigo:** me marque ou responda uma mensagem minha. Comandos com
         "**Casamento:** `marry` `marriage` `divorce` `topcouples`\n"
         "**RP:** `hug` `kiss` `pat` `bite` `slap` `punch`\n"
         "**Loja:** `dashboard` `shop` `gift` `achievements` `giveaway`\n"
+        "**Básico:** `ping` `avatar` `userinfo` `serverinfo` `poll` `clear` `warn` `warnings`\n"
         "**Outros:** `profile` `mood` `topaffection` `forget` `remind` `today`")
 
 
@@ -1190,6 +1379,8 @@ async def start():
                 store[int(r["key"].split(":")[1])] = json.loads(r["value"])
         for r in await st.pool.fetch("SELECT key FROM bot_state WHERE key LIKE 'invites:%' AND value = '1'"):
             no_invites.add(int(r["key"].split(":")[1]))
+        for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'cfg:%'"):
+            cfg[int(r["key"][4:])] = json.loads(r["value"])
         for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'love:%'"):
             _, x, y = r["key"].split(":")
             love[(int(x), int(y))] = int(r["value"])
@@ -1253,6 +1444,11 @@ def setup(module):
             B.tree.add_command(c)
 
     mod_slash()
+    basic_slash()
+    if MEMBERS:  # só liga se o intent foi ativado no Developer Portal
+        B.client._connection._intents.members = True
+        B.client.on_member_join = member_join
+        B.client.on_raw_member_remove = member_leave
     extra_slash()
 
     original = B.handle_command
@@ -1265,12 +1461,14 @@ def setup(module):
             name = EN[name]
             message.content = B.PREFIX + name + message.content.strip()[len(parts[0]):]
         name = {"abracar": "abraçar", "cafuné": "cafune", "beixar": "beijar"}.get(name, name)
-        if name not in solo and name not in pair and name not in ("topafeto", "gift", "giveaway") and name not in PERMS:
+        if name not in solo and name not in pair and name not in ("topafeto", "gift", "giveaway", *BASIC) and name not in PERMS:
             return await original(message)
         ctx = B.Ctx(guild=message.guild, channel=message.channel, author=message.author, message=message)
         if message.guild and B.store.is_blocked(ctx.gid, ctx.author.id) and not B.is_owner(ctx.author):
             return True
-        if name == "gift":
+        if name in BASIC:
+            await basic_prefix(ctx, name, parts[1:])
+        elif name == "gift":
             await cmd_gift(ctx, parts[1].lower() if len(parts) > 1 else "")
         elif name == "giveaway":
             if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
