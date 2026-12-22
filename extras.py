@@ -1,5 +1,5 @@
 """Novidades: daily no site, RP, casamento e imagens de ship/tops."""
-import asyncio, base64, hashlib, hmac, html, io, json, os, random, re, secrets
+import asyncio, base64, hashlib, hmac, html, io, json, math, os, random, re, secrets
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlencode
 
@@ -494,9 +494,14 @@ def as_file(img, name):
 
 
 def heart(d, x, y, r, color):
-    d.ellipse((x - 2 * r, y - r, x, y + r), fill=color)
-    d.ellipse((x, y - r, x + 2 * r, y + r), fill=color)
-    d.polygon([(x - 1.87 * r, y + .5 * r), (x + 1.87 * r, y + .5 * r), (x, y + 2.4 * r)], fill=color)
+    """Coração em curva única, sem emendas."""
+    k, pts = r / 8, []
+    for n in range(120):
+        t = n * math.tau / 120
+        px = 16 * math.sin(t) ** 3
+        py = 13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t)
+        pts.append((x + px * k, y - r + (12 - py) * k))
+    d.polygon(pts, fill=color)
 
 
 async def cmd_ship(ctx, a, b):
@@ -506,7 +511,7 @@ async def cmd_ship(ctx, a, b):
         wed = married.get(a.id) == b.id
         bribe = bribes.get(tuple(sorted((a.id, b.id))))
         pct = (100 if wed else bribe[0] if bribe and bribe[1] > datetime.now().timestamp()
-               else B.stable_int("ship", *sorted([a.id, b.id]), mod=101))
+               else max(B.stable_int(seed, *sorted([a.id, b.id]), mod=101) for seed in ("ship", "ship2")))
         img = Image.new("RGB", (900, 420), "#ffc2dd")
         d = ImageDraw.Draw(img)
         for row in range(8):
