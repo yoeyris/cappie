@@ -150,7 +150,7 @@ def page(body: str, user: dict = None, opened: bool = False, extra: str = "", ti
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Daily da Cappie</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;800&family=Pacifico&display=swap">
 <style>{CSS}{MENU_CSS}{FX_CSS}</style>
-<script>try{{if(localStorage.t==='d'||(!localStorage.t&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark')}}catch(e){{}}</script><nav><a class="brand" href="/"><img src="{cappie_url()}" alt="">Cappie</a><a href="/">🎁 Daily</a><a href="/loja">🛒 Lojinha</a><a href="/painel">⚙️ Painel</a><button class="theme" onclick="theme()" aria-label="Modo noturno">🌓</button>{right}</nav>{SKY}
+<script>try{{if(localStorage.t==='d'||(!localStorage.t&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark')}}catch(e){{}}</script><nav><a class="brand" href="/"><img src="{cappie_url()}" alt="">Cappie</a><a href="/">🎁 Daily</a><a href="/loja">🛒 Lojinha</a><a href="/inicio">⚙️ Painel</a><button class="theme" onclick="theme()" aria-label="Modo noturno">🌓</button>{right}</nav>{SKY}
 <main><h1>{title}</h1>{gift_box}{body}
 <small>Um resgate por dia, uma conta por pessoa. No 7º dia seguido o prêmio dobra.</small></main>{extra}{JS}</html>''')
 
@@ -725,11 +725,16 @@ async def bump(uid, field, n=1):
     await keep("stats", uid, st)
 
 
+async def progress(uid):
+    other = married.get(uid)
+    return {**{k: v for k, v in B.store.stats.get(uid, {}).items() if k != "ach"},
+            "best": B.store.streak.get(uid, 0), "money": await B.store.claim_aura(uid), "wed": int(other is not None),
+            "love": love.get(tuple(sorted((uid, other))), 0) if other else 0, "items": len(inventory(uid)["items"])}
+
+
 async def achievements(uid):
     st = B.store.stats.setdefault(uid, {})
-    other = married.get(uid)
-    now = {"best": B.store.streak.get(uid, 0), "money": await B.store.claim_aura(uid), "wed": int(other is not None),
-           "love": love.get(tuple(sorted((uid, other))), 0) if other else 0, "items": len(inventory(uid)["items"])}
+    now = await progress(uid)
     have = set(st.get("ach", []))
     new = {n for _, n, key, goal in ACH if now.get(key, st.get(key, 0)) >= goal} - have
     if new:
@@ -779,21 +784,33 @@ async def cmd_gift(ctx, item: str = ""):
     await ctx.send(f"{emoji} {ctx.author.mention} deu {name} para <@{other}>! **+{pts}** pontos de afinidade.")
 
 
+ABOUT = {"estrela": "Para quem está começando a brilhar.", "gato": "Miau. Não precisa explicar.",
+         "flor": "Delicado e cheiroso.", "lua": "Para quem nunca dorme.", "fogo": "Você não sai do chat.",
+         "coroa": "Ajoelhem-se.", "diamante": "Ostentação pura.", "arco": "O título mais raro da Cappie."}
+
+
 async def shop_page(req, note=""):
     user = session(req)
     if not user:
         return page('<p class="warn">Faça login para usar a lojinha.</p><a class="b" href="/login">Entrar</a>',
                     title="Lojinha de nuvens")
     uid = int(user["i"])
-    inv = inventory(uid)
+    inv, money = inventory(uid), await B.store.claim_aura(uid)
     cards = ""
     for key, (emoji, name, price) in SHOP.items():
-        label = "Em uso" if inv["on"] == key else "Usar" if key in inv["items"] else f"☁️ {B.fmt_num(price)}"
-        cards += (f'<form method="post" action="/loja"><p style="font-size:44px;margin:0">{emoji}</p><p>{name}</p>'
-                  f'<button name="item" value="{key}">{label}</button></form>')
-    grid = f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px">{cards}</div>'
-    return page(f"<p><b>{note}</b></p><p>Seu saldo: ☁️ {B.fmt_num(await B.store.claim_aura(uid))}</p>{grid}",
-                user, title="Lojinha de nuvens")
+        owned, using = key in inv["items"], inv["on"] == key
+        label = "✔ Em uso" if using else "Usar" if owned else f"Comprar · {B.fmt_num(price)}"
+        info = ABOUT[key] + ("" if owned or money >= price else f"<br>Faltam {B.fmt_num(price - money)}")
+        cards += tile(emoji, name, info, f'<form method="post" action="/loja"><button name="item" value="{key}">'
+                      f'{label}</button></form>', "on" if using else "")
+    gifts = "".join(tile(e, n.capitalize(), f"+{pts} pontos de afinidade<br>{B.fmt_num(price)} nuvens<br>"
+                         f"<code>c!gift {k}</code>") for k, (e, n, price, pts) in GIFTS.items())
+    return dash(user, "/loja", "Lojinha de nuvens",
+                hero("2601", f"Você tem <b>{B.fmt_num(money)} nuvens</b>. Compre um título e ele fica seu para sempre; "
+                     "dá para trocar quando quiser. O título aparece nas suas conquistas.")
+                + (f"<p><b>{note}</b></p>" if note else "")
+                + f'<h2>Títulos</h2><div class="tiles">{cards}</div>'
+                + f'<h2>Presentes de casal (comprados no Discord)</h2><div class="tiles">{gifts}</div>')
 
 
 async def buy(req):
@@ -871,9 +888,28 @@ def extra_slash():
 guild_cache: dict = {}
 no_invites: set[int] = set()
 INVITE = re.compile(r"(discord\.gg|discord(app)?\.com/invite)/\w+", re.I)
-MENU = (("PAINEL", (("/painel", "🏠 Seus servidores"),)),
-        ("NUVENS", (("/loja", "🛒 Lojinha de nuvens"), ("/", "⭐ Recompensa diária"))),
-        ("VOCÊ", (("/conquistas", "🏆 Conquistas"),)))
+MENU = (("PAINEL", (("/inicio", "1f3e0", "Início"), ("/painel", "2699", "Seus servidores"))),
+        ("NUVENS", (("/", "1f381", "Recompensa diária"), ("/loja", "1f6d2", "Lojinha"), ("/ranking", "1f3c6", "Ranking"))),
+        ("VOCÊ", (("/conquistas", "1f3c5", "Conquistas"),)),
+        ("AJUDA", (("/comandos", "1f4d6", "Comandos"),)))
+
+
+def png(emoji, size=40):
+    """Ícone PNG (Twemoji) a partir do emoji ou do código."""
+    code = emoji if emoji.isascii() else "-".join(
+        f"{ord(c):x}" for c in emoji if ord(c) != 0xFE0F or "\u200d" in emoji)
+    return (f'<img class="ico" width="{size}" height="{size}" alt="" '
+            f'src="https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/72x72/{code}.png">')
+
+
+def tile(emoji, title, text, extra="", cls=""):
+    return f'<div class="tile {cls}">{png(emoji, 48)}<b>{title}</b><small>{text}</small>{extra}</div>'
+
+
+def hero(emoji, text):
+    return f'<div class="hero">{png(emoji, 56)}<p>{text}</p></div>'
+
+
 DASH_CSS = """*{box-sizing:border-box}body{margin:0;display:flex;min-height:100vh;background:#181a2b;color:#e8ecff;
 font:16px/1.5 'Nunito',sans-serif}aside{width:260px;flex:none;background:#11121f;padding:16px;display:flex;flex-direction:column}
 .logo{font:700 40px 'Pacifico',cursive;color:#7db7f0;text-align:center}h4{color:#7db7f0;margin:18px 8px 4px}
@@ -886,12 +922,21 @@ section{flex:1;padding:28px;max-width:980px;margin:0 auto}h1{color:#7db7f0;text-
 .card div{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.card small{display:block;color:#9aa0bd}
 .btn,button{background:#4a86e8;color:#fff;border:0;border-radius:10px;padding:10px 18px;font:800 15px 'Nunito',sans-serif;
 text-decoration:none;cursor:pointer}select{padding:9px;border-radius:10px;background:#181a2b;color:#fff}
-@media(max-width:720px){body{display:block}aside{width:100%}}"""
+.ico{width:auto;height:auto;border-radius:0;object-fit:contain;flex:none}aside a .ico{vertical-align:-5px;margin-right:10px}
+.hero{display:flex;gap:18px;align-items:center;padding:20px 24px;margin-bottom:22px;border-radius:20px;
+background:linear-gradient(120deg,#2b3a78,#4a86e8)}.hero p{margin:0}h2{margin:28px 0 12px;font-size:20px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}
+.tile{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;padding:20px;border-radius:18px;
+background:#202236;border:1px solid #2e3152;transition:.15s;color:inherit;text-decoration:none}
+.tile:hover{transform:translateY(-3px);border-color:#4a86e8}.tile small{color:#9aa0bd;flex:1}.tile form{margin:0}
+.tile.off{opacity:.55}.tile.on{border-color:#ffd45c}.bar{width:100%;height:8px;border-radius:9px;background:#11121f}
+.bar i{display:block;height:100%;border-radius:9px;background:#7db7f0}
+@media(max-width:720px){body{display:block}aside{width:100%}section{padding:16px}}"""
 
 
 def dash(user, active, title, content):
     menu = "".join(f"<h4>{h}</h4>" + "".join(
-        f'<a class="{"on" if url == active else ""}" href="{url}">{name}</a>' for url, name in links)
+        f'<a class="{"on" if url == active else ""}" href="{url}">{png(icon, 20)}{name}</a>' for url, icon, name in links)
         for h, links in MENU)
     return web.Response(content_type="text/html", text=f'''<!doctype html><html lang="pt-BR"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)} · Cappie</title>
@@ -967,7 +1012,9 @@ async def server(req):
         await keep("invites", gid, int(on))
         note = "<p>✅ Salvo!</p>"
     options = "".join(f'<option {"selected" if m == B.store.get_mode(gid) else ""}>{m}</option>' for m in B.MODES)
-    return dash(user, "/painel", g["name"], f'''{note}<form method="post">
+    intro = hero("2699", "<b>Personalidade:</b> muda o jeito de falar da Cappie só neste servidor. "
+                 "<b>Bloqueador:</b> apaga convites de quem não pode gerenciar mensagens. Clique em Salvar no final.")
+    return dash(user, "/painel", g["name"], f'''{intro}{note}<form method="post">
 <div class="card"><div><b>Personalidade da Cappie</b><small>Como ela conversa neste servidor</small></div>
 <select name="mode">{options}</select></div><br>
 <div class="card"><div><b>Bloqueador de convites</b><small>Apaga convites de outros servidores</small></div>
@@ -977,17 +1024,79 @@ async def server(req):
 
 async def achievements_page(req):
     user, _ = await logged(req)
-    have = await achievements(int(user["i"]))
-    cards = "".join(f'<div class="card"><span style="font-size:32px">{e if n in have else "🔒"}</span><div><b>{n}</b>'
-                    f'<small>{"Conquistada" if n in have else "Ainda não"}</small></div></div>' for e, n, _, _ in ACH)
-    return dash(user, "/conquistas", f"Conquistas {len(have)}/{len(ACH)}", f'<div class="grid">{cards}</div>')
+    uid = int(user["i"])
+    have, now = await achievements(uid), await progress(uid)
+    goals = {"best": "dias seguidos no daily", "money": "nuvens guardadas", "wed": "casamento (/marry)",
+             "love": "pontos de afinidade", "gifts": "presentes dados", "rp": "ações de RP", "items": "títulos comprados",
+             "wins": "sorteios ganhos"}
+    cards = ""
+    for e, n, key, goal in ACH:
+        value = goal if n in have else min(now.get(key, 0), goal)
+        cards += tile(e, n, f"{B.fmt_num(goal)} {goals[key]}<br>{B.fmt_num(value)}/{B.fmt_num(goal)}",
+                      f'<div class="bar"><i style="width:{100 * value // goal}%"></i></div>',
+                      "on" if n in have else "off")
+    return dash(user, "/conquistas", "Conquistas",
+                hero("1f3c5", f"Você liberou <b>{len(have)} de {len(ACH)}</b>. Elas são salvas sozinhas e não se "
+                     "perdem, mesmo que você gaste as nuvens.") + f'<div class="tiles">{cards}</div>')
+
+
+async def overview(req):
+    user, _ = await logged(req)
+    uid = int(user["i"])
+    now, have = await progress(uid), await achievements(uid)
+    links = (("/", "1f381", "Recompensa diária", "Pegue de 1.000 a 5.000 nuvens por dia."),
+             ("/loja", "1f6d2", "Lojinha", "Troque nuvens por títulos."),
+             ("/painel", "2699", "Servidores", "Ajuste a Cappie no seu servidor."),
+             ("/comandos", "1f4d6", "Comandos", "Veja o que cada um faz."))
+    stats = (tile("2601", B.fmt_num(now["money"]), "nuvens") + tile("1f525", str(now["best"]), "dias de sequência")
+             + tile("1f3c5", f"{len(have)}/{len(ACH)}", "conquistas") + tile("1f49e", str(now["love"]), "afinidade"))
+    cards = "".join(f'<a class="tile" href="{u}">{png(i, 48)}<b>{n}</b><small>{d}</small></a>' for u, i, n, d in links)
+    return dash(user, "/inicio", "Início", hero("1f44b", f"Oi, <b>{html.escape(user['n'])}</b>! Título atual: "
+                f"<b>{title_of(uid)}</b>.") + f'<div class="tiles">{stats}</div><h2>Atalhos</h2><div class="tiles">{cards}</div>')
+
+
+async def ranking(req):
+    user, _ = await logged(req)
+    best = sorted(B.store.aura.items(), key=lambda t: t[1]["total"], reverse=True)[:10]
+    rows = ""
+    for k, (uid, a) in enumerate(best):
+        u = B.client.get_user(uid)
+        if not u:
+            try:
+                u = await B.client.fetch_user(uid)
+            except discord.HTTPException:
+                pass
+        medal = png(("1f947", "1f948", "1f949")[k], 36) if k < 3 else f"<b>#{k + 1}</b>"
+        rows += (f'<div class="card">{medal}<div><b>{html.escape(u.display_name if u else "Alguém")}</b>'
+                 f"<small>{B.fmt_num(a['total'])} nuvens</small></div></div><br>")
+    return dash(user, "/ranking", "Ranking de nuvens", hero("1f3c6", "As 10 pessoas com mais nuvens guardadas.") + rows)
+
+
+HELP_PAGE = (
+    ("Nuvens", (("2601", "daily", "Abre a recompensa diária."), ("1f4b0", "clouds", "Mostra seu saldo."),
+                ("1f91d", "give", "Dá nuvens para alguém."), ("1f3c6", "topclouds", "Ranking em imagem."),
+                ("1f6d2", "shop", "Abre a lojinha."), ("1f389", "giveaway", "Sorteia nuvens (administração)."))),
+    ("Casal", (("1f48d", "marry", "Pede em casamento (25.000 cada)."), ("1f492", "marriage", "Mostra o casal."),
+               ("1f381", "gift", "Presenteia seu par."), ("1f498", "ship", "Calcula o amor entre duas pessoas."),
+               ("1f494", "divorce", "Termina o casamento."))),
+    ("Interação", (("1f917", "hug", "Abraça."), ("1f48b", "kiss", "Beija."), ("1f486", "pat", "Faz cafuné."),
+                   ("1f44a", "punch", "Dá um soco."), ("1f62c", "bite", "Morde."))),
+    ("Moderação", (("1f507", "mute", "Silencia por um tempo."), ("1f50a", "unmute", "Tira o silêncio."),
+                   ("1f528", "ban", "Bane do servidor."))))
+
+
+async def commands_page(req):
+    user, _ = await logged(req)
+    body = "".join(f'<h2>{name}</h2><div class="tiles">' + "".join(tile(i, f"/{c}", d) for i, c, d in items) + "</div>"
+                   for name, items in HELP_PAGE)
+    return dash(user, "/comandos", "Comandos", hero("1f4d6", "Use com <b>/</b> ou com <b>c!</b> na frente.") + body)
 
 
 async def cmd_dashboard(ctx):
     if not SITE_URL:
         return await ctx.send("O site ainda não foi configurado.")
     view = discord.ui.View()
-    view.add_item(discord.ui.Button(label="Abrir o Painel", emoji="⚙️", url=SITE_URL + "/painel"))
+    view.add_item(discord.ui.Button(label="Abrir o Painel", emoji="⚙️", url=SITE_URL + "/inicio"))
     await ctx.send("Configure a Cappie pelo site:", view=view)
 
 
@@ -1044,7 +1153,8 @@ async def start():
                         web.get("/callback", callback), web.post("/claim", claim),
                         web.post("/logout", logout), web.get("/loja", shop_page), web.post("/loja", buy), web.get("/painel", servers),
                         web.get(r"/painel/{gid:\d+}", server), web.post(r"/painel/{gid:\d+}", server),
-                        web.get("/conquistas", achievements_page), web.get("/cappie.jpg", picture)])
+                        web.get("/conquistas", achievements_page), web.get("/inicio", overview),
+                        web.get("/ranking", ranking), web.get("/comandos", commands_page), web.get("/cappie.jpg", picture)])
         runner = web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "8080"))).start()
