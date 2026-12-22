@@ -967,10 +967,10 @@ background:#202236;border:1px solid #2e3152;transition:.15s;color:inherit;text-d
 @media(max-width:720px){body{display:block}aside{width:100%}section{padding:16px}}"""
 
 
-def dash(user, active, title, content):
+def dash(user, active, title, content, menu=None):
     menu = "".join(f"<h4>{h}</h4>" + "".join(
         f'<a class="{"on" if url == active else ""}" href="{url}">{png(icon, 20)}{name}</a>' for url, icon, name in links)
-        for h, links in MENU)
+        for h, links in (menu or MENU))
     return web.Response(content_type="text/html", text=f'''<!doctype html><html lang="pt-BR"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)} · Cappie</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;800&family=Pacifico&display=swap">
@@ -1030,30 +1030,127 @@ async def servers(req):
                 f'<div class="grid">{cards or "Você não administra nenhum servidor."}</div>')
 
 
+SECTIONS = {"geral": ("2699", "Geral"), "entrada": ("1f44b", "Entrada e saída"), "autorole": ("1f3ad", "Autorole"),
+            "moderacao": ("1f6e1", "Moderação"), "registro": ("1f4dc", "Registro")}
+last_test: dict[int, float] = {}
+SAVE_BAR = """<style>.savebar{position:fixed;left:50%;bottom:-90px;translate:-50% 0;display:flex;gap:10px;align-items:center;
+background:#11121f;border:1px solid #4a86e8;border-radius:14px;padding:10px 16px;box-shadow:0 10px 30px #000a;
+transition:bottom .3s;white-space:nowrap;z-index:9}.savebar.show{bottom:18px}.savebar .ghost{background:#2e3152}
+textarea,input[type=number]{width:100%;background:#11121f;color:#e8ecff;border:1px solid #2e3152;border-radius:10px;padding:10px;font:inherit}
+.box{background:#202236;border:1px solid #2e3152;border-radius:14px;padding:16px;margin-bottom:14px}
+.box>b{display:block}.box small{display:block;color:#9aa0bd;margin-bottom:8px}.box select{width:100%}
+.preview{margin:10px 0;padding:10px 12px;border-left:3px solid #4a86e8;background:#2b2d31;border-radius:6px;white-space:pre-wrap;
+overflow-wrap:anywhere}#f{padding-bottom:80px}</style>
+<script>const f=document.getElementById('f'),bar=document.querySelector('.savebar');let dirty=f.dataset.dirty==='1';
+const show=v=>{dirty=v;bar.classList.toggle('show',v)};show(dirty);
+const prev=()=>document.querySelectorAll('[data-prev]').forEach(p=>{const t=f.elements[p.dataset.prev].value;
+p.textContent=t.replaceAll('{user}','@você').replaceAll('{server}',f.dataset.server).replaceAll('{count}',f.dataset.count)||'(sem mensagem)'});
+f.addEventListener('input',()=>{show(true);prev()});f.addEventListener('reset',()=>setTimeout(()=>{show(false);prev()}));
+f.addEventListener('submit',()=>dirty=false);addEventListener('beforeunload',e=>{if(dirty)e.preventDefault()});prev()</script>"""
+
+
+def box(title, about, control):
+    return f'<div class="box"><b>{title}</b><small>{about}</small>{control}</div>'
+
+
+def fields(guild, section, v):
+    def select(name, items):
+        opts = "".join(f'<option value="{x.id}" {"selected" if str(v.get(name)) == str(x.id) else ""}>'
+                       f'{html.escape(x.name)}</option>' for x in items)
+        return f'<select name="{name}"><option value="0">Desligado</option>{opts}</select>'
+
+    def area(name, hint):
+        return f'<textarea name="{name}" maxlength="1000" rows="5" placeholder="{hint}">{html.escape(v.get(name, ""))}</textarea>'
+
+    def number(name, top):
+        return f'<input type="number" name="{name}" min="0" max="{top}" value="{int(v.get(name) or 0)}">'
+
+    if section == "geral":
+        opts = "".join(f'<option {"selected" if m == v.get("mode") else ""}>{m}</option>' for m in B.MODES)
+        return box("Personalidade", "Como a Cappie conversa neste servidor.", f'<select name="mode">{opts}</select>')
+    if section == "entrada":
+        out = ""
+        for ch, text, title in (("welcome_ch", "welcome", "Boas-vindas"), ("leave_ch", "leave", "Despedida")):
+            out += box(title, "Use {user}, {server} e {count}.", select(ch, guild.text_channels) + "<br><br>"
+                       + area(text, "Escreva a mensagem") + f'<div class="preview" data-prev="{text}"></div>'
+                       f'<button name="test" value="{text}">📨 Enviar teste</button>')
+        return out
+    if section == "autorole":
+        return box("Cargo automático", "Dado a quem entra. Cargos com poder de moderação não aparecem.",
+                   select("role", [r for r in guild.roles if safe_role(r)]))
+    if section == "moderacao":
+        checked = "checked" if v.get("invites") else ""
+        return (box("Bloqueador de convites", "Apaga convites de quem não pode gerenciar mensagens.",
+                    f'<label><input type="checkbox" name="invites" value="1" {checked}> Ativado</label>')
+                + box("Palavras proibidas", "Separe por vírgula. A mensagem com a palavra é apagada.",
+                      area("words", "palavra1, palavra2"))
+                + box("Mute automático", "A cada quantos avisos a pessoa é mutada? 0 desliga.", number("warn_limit", 20))
+                + box("Duração do mute automático", "Em minutos.", number("warn_minutes", 40320)))
+    return box("Canal de registro", "Recebe avisos, punições, limpezas e mensagens apagadas.",
+               select("log_ch", guild.text_channels))
+
+
 async def server(req):
     user, guilds = await logged(req)
     g = next((g for g in guilds if g["id"] == req.match_info["gid"] and role_of(g)), None)
-    if not g or not B.client.get_guild(int(g["id"])):
+    guild = g and B.client.get_guild(int(g["id"]))
+    if not guild:
         raise web.HTTPForbidden(text="Você não pode configurar esse servidor.")
-    gid, note = int(g["id"]), ""
+    gid, section, note, dirty = guild.id, req.match_info.get("sec", "geral"), "", 0
+    if section not in SECTIONS:
+        raise web.HTTPNotFound()
+    values = {**cfg.get(gid, {}), "mode": B.store.get_mode(gid), "invites": gid in no_invites}
     if req.method == "POST":
         form = await req.post()
-        if form.get("mode") in B.MODES:
-            await B.store.set_mode(gid, form["mode"])
-        on = form.get("invites") == "1"
-        (no_invites.add if on else no_invites.discard)(gid)
-        await keep("invites", gid, int(on))
-        await save_form(B.client.get_guild(gid), form)
-        note = "<p>✅ Salvo!</p>"
-    options = "".join(f'<option {"selected" if m == B.store.get_mode(gid) else ""}>{m}</option>' for m in B.MODES)
-    intro = hero("2699", "<b>Personalidade:</b> muda o jeito de falar da Cappie só neste servidor. "
-                 "<b>Bloqueador:</b> apaga convites de quem não pode gerenciar mensagens. Clique em Salvar no final.")
-    return dash(user, "/painel", g["name"], f'''{intro}{note}<form method="post">
-<div class="card"><div><b>Personalidade da Cappie</b><small>Como ela conversa neste servidor</small></div>
-<select name="mode">{options}</select></div><br>
-<div class="card"><div><b>Bloqueador de convites</b><small>Apaga convites de outros servidores</small></div>
-<input type="checkbox" name="invites" value="1" {"checked" if gid in no_invites else ""}></div><br>
-{server_form(B.client.get_guild(gid))}<button>Salvar</button></form>''')
+        new = {}
+        for name in ("welcome_ch", "leave_ch", "log_ch", "role", "warn_limit", "warn_minutes"):
+            if name in form:
+                new[name] = int(form[name]) if form[name].isdigit() else 0
+        for name in ("welcome", "leave", "words"):
+            if name in form:
+                new[name] = form[name].replace("\r", "")[:1000]
+        for name in ("welcome_ch", "leave_ch", "log_ch"):
+            if new.get(name) and not any(c.id == new[name] for c in guild.text_channels):
+                new[name] = 0
+        if new.get("role") and not safe_role(guild.get_role(new["role"])):
+            new["role"] = 0
+        values.update(new, mode=form.get("mode", values["mode"]), invites=form.get("invites") == "1")
+        test = form.get("test")
+        if test in ("welcome", "leave"):
+            dirty = 1
+            channel = guild.get_channel(values.get(test + "_ch") or 0)
+            now = asyncio.get_running_loop().time()
+            if not channel or not values.get(test):
+                note = "⚠️ Escolha o canal e escreva a mensagem."
+            elif now - last_test.get(gid, -10) < 10:
+                note = "⏳ Espere 10 segundos entre os testes."
+            else:
+                last_test[gid] = now
+                text = (values[test].replace("{user}", f"<@{user['i']}>").replace("{server}", guild.name)
+                        .replace("{count}", str(guild.member_count)))
+                try:
+                    await channel.send(text[:2000], allowed_mentions=B.NO_PINGS)
+                    note = f"📨 Teste enviado em #{html.escape(channel.name)}. Falta salvar."
+                except discord.HTTPException:
+                    note = "⚠️ Não consigo falar nesse canal."
+        else:
+            if section == "geral" and values["mode"] in B.MODES:
+                await B.store.set_mode(gid, values["mode"])
+            if section == "moderacao":
+                (no_invites.add if values["invites"] else no_invites.discard)(gid)
+                await keep("invites", gid, int(values["invites"]))
+            cfg[gid] = {**cfg.get(gid, {}), **new}
+            await keep("cfg", gid, cfg[gid])
+            note = "✅ Salvo!"
+    menu = ((html.escape(guild.name[:24]), tuple((f"/painel/{gid}/{k}", i, n) for k, (i, n) in SECTIONS.items())),
+            ("VOLTAR", (("/painel", "2b05", "Seus servidores"),)))
+    warn = ("<p>⚠️ Para funcionar, ligue o Server Members Intent e crie a variável MEMBERS_INTENT=1.</p>"
+            if not MEMBERS and section in ("entrada", "autorole") else "")
+    return dash(user, f"/painel/{gid}/{section}", SECTIONS[section][1],
+                f'<p><b>{note}</b></p>{warn}<form method="post" id="f" data-dirty="{dirty}" '
+                f'data-server="{html.escape(guild.name)}" data-count="{guild.member_count}">'
+                f'{fields(guild, section, values)}<div class="savebar"><span>Há alterações não salvas</span>'
+                f'<button type="reset" class="ghost">Redefinir</button><button>Salvar</button></div></form>{SAVE_BAR}', menu)
 
 
 async def achievements_page(req):
@@ -1238,6 +1335,14 @@ async def basic(ctx, name, member=None, text="", number=0):
         await B.store._exec("INSERT INTO bot_state (key, value) VALUES ($1, $2) ON CONFLICT (key) "
                             "DO UPDATE SET value = EXCLUDED.value", key, json.dumps(warns))
         msg = f"⚠️ {who.mention} recebeu um aviso ({len(warns)}). Motivo: {text or 'sem motivo'}"
+        limit = cfg.get(guild.id, {}).get("warn_limit", 0)
+        if limit and len(warns) % limit == 0 and who.top_role < guild.me.top_role:
+            minutes = cfg[guild.id].get("warn_minutes") or 10
+            try:
+                await who.timeout(timedelta(minutes=min(minutes, 40320)), reason="Limite de avisos")
+                msg += f"\n🔇 Mute automático de {minutes} min."
+            except discord.HTTPException:
+                pass
         await post(guild, "log_ch", msg)
         return await ctx.send(msg)
     await no("\n".join(warns)[-1900:] or "Nenhum aviso.")
@@ -1282,42 +1387,6 @@ async def basic_prefix(ctx, name, args):
             return await ctx.send("Não achei essa pessoa.")
     number = int(args[0]) if args and args[0].isdigit() and len(args[0]) < 5 else 0
     await basic(ctx, name, member, " ".join(args), number)
-
-
-def server_form(guild):
-    conf = cfg.get(guild.id, {})
-
-    def select(name, items):
-        opts = "".join(f'<option value="{x.id}" {"selected" if conf.get(name) == x.id else ""}>'
-                       f'{html.escape(x.name)}</option>' for x in items)
-        return f'<select name="{name}"><option value="">Desligado</option>{opts}</select>'
-
-    def block(title, about, control):
-        return f'<div class="card"><div style="white-space:normal"><b>{title}</b><small>{about}</small></div>{control}</div><br>'
-
-    def area(name, hint):
-        return (f'<textarea name="{name}" maxlength="500" rows="3" style="width:100%;border-radius:10px;padding:10px" '
-                f'placeholder="{hint}">{html.escape(conf.get(name, ""))}</textarea><br><br>')
-
-    warn = "" if MEMBERS else "<p>⚠️ Boas-vindas, despedida e autorole precisam do Server Members Intent ligado.</p>"
-    return (warn + block("Canal de boas-vindas", "Use {user}, {server} e {count} no texto.",
-                         select("welcome_ch", guild.text_channels)) + area("welcome", "Bem-vindo, {user}!")
-            + block("Canal de despedida", "Avisa quando alguém sai.", select("leave_ch", guild.text_channels))
-            + area("leave", "{user} saiu do {server}.")
-            + block("Autorole", "Cargo dado a quem entra. Cargos com poder de moderação não aparecem.",
-                    select("role", [r for r in guild.roles if safe_role(r)]))
-            + block("Registro", "Recebe avisos, punições e limpezas.", select("log_ch", guild.text_channels)))
-
-
-async def save_form(guild, form):
-    def pick(name, ok):
-        value = form.get(name, "")
-        return int(value) if value.isdigit() and ok(int(value)) else 0
-    channel = lambda i: any(c.id == i for c in guild.text_channels)
-    cfg[guild.id] = {"welcome_ch": pick("welcome_ch", channel), "leave_ch": pick("leave_ch", channel),
-                     "log_ch": pick("log_ch", channel), "role": pick("role", lambda i: safe_role(guild.get_role(i))),
-                     "welcome": form.get("welcome", "")[:500], "leave": form.get("leave", "")[:500]}
-    await keep("cfg", guild.id, cfg[guild.id])
 
 
 # inglês -> nome interno
@@ -1376,6 +1445,7 @@ async def start():
                         web.get("/callback", callback), web.post("/claim", claim),
                         web.post("/logout", logout), web.get("/loja", shop_page), web.post("/loja", buy), web.get("/painel", servers),
                         web.get(r"/painel/{gid:\d+}", server), web.post(r"/painel/{gid:\d+}", server),
+                        web.get(r"/painel/{gid:\d+}/{sec}", server), web.post(r"/painel/{gid:\d+}/{sec}", server),
                         web.get("/conquistas", achievements_page), web.get("/inicio", overview),
                         web.get("/ranking", ranking), web.get("/comandos", commands_page), web.get("/cappie.jpg", picture)])
         runner = web.AppRunner(app)
@@ -1486,9 +1556,23 @@ def setup(module):
                                                   delete_after=8)
             except discord.HTTPException:
                 pass
+        words = [w.strip() for w in cfg.get(getattr(message.guild, "id", 0), {}).get("words", "").split(",") if w.strip()]
+        if (words and not message.author.bot and not message.channel.permissions_for(message.author).manage_messages
+                and any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", message.content, re.I) for w in words)):
+            try:
+                return await message.delete()
+            except discord.HTTPException:
+                pass
         await on_message(message)
 
     B.client.on_message = guarded
+
+    async def deleted(message):
+        if message.guild and not message.author.bot:
+            await post(message.guild, "log_ch", f"🗑️ Mensagem de {message.author} apagada em "
+                       f"{message.channel.mention}:\n> {message.content[:1500] or '(sem texto)'}")
+
+    B.client.on_message_delete = deleted
     hook = B.client.setup_hook
 
     async def setup_hook():
