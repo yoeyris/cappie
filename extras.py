@@ -607,6 +607,20 @@ async def cmd_block(ctx, user, value: bool):
     await ctx.send(f"{user.mention} foi {'bloqueado' if value else 'desbloqueado'}.")
 
 
+async def cmd_resetdaily(ctx, user):
+    if not await B.require_owner(ctx):
+        return
+    st, uid = B.store, user.id
+    if st.daily.get(uid) != B.today_br():
+        return await ctx.send(f"{user.mention} já pode pegar o daily de hoje.", ephemeral=True)
+    # volta para "ontem" e desconta o dia, para não perder nem duplicar a sequência
+    st.daily[uid], st.streak[uid] = yesterday(), max(0, st.streak.get(uid, 1) - 1)
+    for key, value in ((f"daily:{uid}", st.daily[uid]), (f"streak:{uid}", str(st.streak[uid]))):
+        await st._exec("INSERT INTO bot_state (key, value) VALUES ($1, $2) "
+                       "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", key, value)
+    await ctx.send(f"🔄 O daily de {user.mention} foi resetado.")
+
+
 # inglês -> nome interno
 EN = {"help": "ajuda", "today": "hoje", "clouds": "nuvens", "duel": "duelo", "compliment": "elogiar",
       "judge": "julgar", "mood": "humor", "profile": "perfil", "forget": "esquecer", "tod": "vd",
@@ -678,7 +692,7 @@ def setup(module):
     B.cmd_ship, B.cmd_rankaura, B.cmd_rank = cmd_ship, top_nuvens, top_afeto
 
     solo = {"daily": cmd_daily, "divorciar": cmd_divorciar, "casamento": cmd_marriage, "topcasais": top_couples}
-    pair = {"casar": cmd_casar}
+    pair = {"casar": cmd_casar, "resetdaily": cmd_resetdaily}
     for kind in RP:
         pair[kind] = lambda ctx, u, k=kind: cmd_rp(ctx, k, u)
     for name, fn in solo.items():
@@ -691,7 +705,7 @@ def setup(module):
     B.HELP_BASE = HELP
     B.HELP_ADMIN = "**Admins:** `mode` `larp` `tsundere` `random` `say`"
     B.HELP_OWNER = ("**Só a criadora:** `block` `unblock` `setmood` `setclouds` `addclouds` `nickname` "
-                    "`memory` `status` `purge`")
+                    "`memory` `status` `purge` `resetdaily`")
     pt_en = {v: k for k, v in EN.items()}
     pt_en["topafeto"] = "topaffection"
     B.tree.remove_command("rank")  # fica só o topaffection
