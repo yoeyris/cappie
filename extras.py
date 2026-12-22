@@ -504,7 +504,9 @@ async def cmd_ship(ctx, a, b):
         return
     async with ctx.thinking():
         wed = married.get(a.id) == b.id
-        pct = 100 if wed else B.stable_int("ship", *sorted([a.id, b.id]), mod=101)
+        bribe = bribes.get(tuple(sorted((a.id, b.id))))
+        pct = (100 if wed else bribe[0] if bribe and bribe[1] > datetime.now().timestamp()
+               else B.stable_int("ship", *sorted([a.id, b.id]), mod=101))
         img = Image.new("RGB", (900, 420), "#ffc2dd")
         d = ImageDraw.Draw(img)
         for row in range(8):
@@ -923,7 +925,8 @@ no_invites: set[int] = set()
 INVITE = re.compile(r"(discord\.gg|discord(app)?\.com/invite)/\w+", re.I)
 MENU = (("PAINEL", (("/inicio", "1f3e0", "Início"), ("/painel", "2699", "Seus servidores"))),
         ("NUVENS", (("/", "1f381", "Recompensa diária"), ("/loja", "1f6d2", "Lojinha"), ("/ranking", "1f3c6", "Ranking"))),
-        ("VOCÊ", (("/conquistas", "1f3c5", "Conquistas"),)),
+        ("PERSONALIZAÇÃO", (("/bugigangas", "1f6cd", "Bugigangas"), ("/estilo", "1f5bc", "Meu perfil"),
+                             ("/conquistas", "1f3c5", "Insígnias"), ("/oraculo", "1f52e", "Oráculo do ship"))),
         ("AJUDA", (("/comandos", "1f4d6", "Comandos"),)))
 
 
@@ -962,7 +965,7 @@ background:linear-gradient(120deg,#2b3a78,#4a86e8)}.hero p{margin:0}h2{margin:28
 .tile{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;padding:20px;border-radius:18px;
 background:#202236;border:1px solid #2e3152;transition:.15s;color:inherit;text-decoration:none}
 .tile:hover{transform:translateY(-3px);border-color:#4a86e8}.tile small{color:#9aa0bd;flex:1}.tile form{margin:0}
-.tile.off{opacity:.55}.tile.on{border-color:#ffd45c}.bar{width:100%;height:8px;border-radius:9px;background:#11121f}
+.tile.off{opacity:.55;filter:grayscale(1)}.tile.on{border-color:#ffd45c}.bar{width:100%;height:8px;border-radius:9px;background:#11121f}
 .bar i{display:block;height:100%;border-radius:9px;background:#7db7f0}
 @media(max-width:720px){body{display:block}aside{width:100%}section{padding:16px}}"""
 
@@ -1031,7 +1034,15 @@ async def servers(req):
 
 
 SECTIONS = {"geral": ("2699", "Geral"), "entrada": ("1f44b", "Entrada e saída"), "autorole": ("1f3ad", "Autorole"),
-            "moderacao": ("1f6e1", "Moderação"), "registro": ("1f4dc", "Registro")}
+            "moderacao": ("1f6e1", "Moderação"), "registro": ("1f4dc", "Registro de eventos"),
+            "comandos": ("2728", "Comandos personalizados"), "armadilha": ("1faa4", "Canal de armadilha")}
+EVENTS = {"ban": "alguém for banido", "unban": "alguém for desbanido", "delete": "uma mensagem for apagada",
+          "edit": "uma mensagem for editada", "join": "alguém entrar", "leave": "alguém sair"}
+DESC = {"comandos": "Crie comandos para avisos importantes ou piadas internas. Exemplo: c!regras.",
+        "registro": "Acompanhe o que acontece no servidor. Sem canal próprio, o evento vai para o canal padrão.",
+        "armadilha": "Contas hackeadas costumam mandar spam em todos os canais. Quem escrever no canal de armadilha "
+                     "é punido na hora. A equipe (Gerenciar mensagens) não é afetada. Avise no próprio canal para "
+                     "ninguém escrever ali."}
 last_test: dict[int, float] = {}
 SAVE_BAR = """<style>.savebar{position:fixed;left:50%;bottom:-90px;translate:-50% 0;display:flex;gap:10px;align-items:center;
 background:#11121f;border:1px solid #4a86e8;border-radius:14px;padding:10px 16px;box-shadow:0 10px 30px #000a;
@@ -1040,7 +1051,12 @@ textarea,input[type=number]{width:100%;background:#11121f;color:#e8ecff;border:1
 .box{background:#202236;border:1px solid #2e3152;border-radius:14px;padding:16px;margin-bottom:14px}
 .box>b{display:block}.box small{display:block;color:#9aa0bd;margin-bottom:8px}.box select{width:100%}
 .preview{margin:10px 0;padding:10px 12px;border-left:3px solid #4a86e8;background:#2b2d31;border-radius:6px;white-space:pre-wrap;
-overflow-wrap:anywhere}#f{padding-bottom:80px}</style>
+overflow-wrap:anywhere}#f{padding-bottom:80px}.row{display:flex;justify-content:space-between;align-items:center;gap:12px}
+input.sw{appearance:none;width:46px;height:26px;border-radius:99px;background:#3a3d5c;position:relative;cursor:pointer;flex:none}
+input.sw:before{content:"";position:absolute;width:20px;height:20px;top:3px;left:3px;border-radius:50%;background:#fff;transition:.2s}
+input.sw:checked{background:#4a86e8}input.sw:checked:before{left:23px}input[name=cmd]{width:100%;background:#11121f;color:#e8ecff;
+border:1px solid #2e3152;border-radius:10px;padding:10px}.red{background:#c0394b}.green{background:#2e8b57}
+.empty{text-align:center;color:#9aa0bd}</style>
 <script>const f=document.getElementById('f'),bar=document.querySelector('.savebar');let dirty=f.dataset.dirty==='1';
 const show=v=>{dirty=v;bar.classList.toggle('show',v)};show(dirty);
 const prev=()=>document.querySelectorAll('[data-prev]').forEach(p=>{const t=f.elements[p.dataset.prev].value;
@@ -1086,8 +1102,33 @@ def fields(guild, section, v):
                       area("words", "palavra1, palavra2"))
                 + box("Mute automático", "A cada quantos avisos a pessoa é mutada? 0 desliga.", number("warn_limit", 20))
                 + box("Duração do mute automático", "Em minutos.", number("warn_minutes", 40320)))
-    return box("Canal de registro", "Recebe avisos, punições, limpezas e mensagens apagadas.",
-               select("log_ch", guild.text_channels))
+    def switch(name, label, default=False):
+        return (f'<label class="row"><b>{label}</b><input class="sw" type="checkbox" name="{name}" value="1" '
+                f'{"checked" if v.get(name, default) else ""}></label>')
+
+    if section == "comandos":
+        cmds = v.get("cmds", {})
+        rows = "".join(box(f"c!{html.escape(n)}", html.escape(r[:150]), f'<button name="delete" value="{html.escape(n)}" '
+                           'class="red">Excluir</button>') for n, r in cmds.items())
+        empty = (f'<div class="box empty">{png("1f63f", 90)}<p>Mais vazio que céu sem nuvem.</p></div>')
+        new = box("Criar comando", "Nome sem espaços (letras, números, - ou _) e a resposta da Cappie.",
+                  '<input name="cmd" maxlength="20" placeholder="regras"><br><br>' + area("answer", "Resposta")
+                  + '<br><br><button class="green">Criar comando</button>')
+        return new + f"<p>{len(cmds)}/30 comandos</p>" + (rows or empty)
+    if section == "armadilha":
+        actions = "".join(f'<option value="{k}" {"selected" if v.get("trap_action") == k else ""}>{n}</option>'
+                          for k, n in (("kick", "Expulsar e apagar mensagens"), ("ban", "Banir e apagar mensagens"),
+                                       ("mute", "Mutar por 1 dia")))
+        return (box("Ativar", "Liga a armadilha.", switch("trap_on", "Canal de armadilha ativado"))
+                + box("Canal", "Use um canal criado só para isso.", select("trap_ch", guild.text_channels))
+                + box("Ação", "O que acontece com quem cair.", f'<select name="trap_action">{actions}</select>')
+                + box("Dias de mensagens para apagar", "De 0 a 7 (expulsar e banir).", number("trap_days", 7))
+                + box("Motivo da punição", "Aparece no registro de auditoria.", area("trap_reason", "Caiu na armadilha")))
+    out = box("Canal padrão", "Recebe punições, avisos e limpezas.", select("log_ch", guild.text_channels))
+    for key, label in EVENTS.items():
+        out += (f'<div class="box">{switch("ev_" + key, "Avisar quando " + label, key == "delete")}<br>'
+                f'{select("evch_" + key, guild.text_channels)}</div>')
+    return out
 
 
 async def server(req):
@@ -1097,6 +1138,7 @@ async def server(req):
     if not guild:
         raise web.HTTPForbidden(text="Você não pode configurar esse servidor.")
     gid, section, note, dirty = guild.id, req.match_info.get("sec", "geral"), "", 0
+    bad = ""
     if section not in SECTIONS:
         raise web.HTTPNotFound()
     values = {**cfg.get(gid, {}), "mode": B.store.get_mode(gid), "invites": gid in no_invites}
@@ -1114,6 +1156,30 @@ async def server(req):
                 new[name] = 0
         if new.get("role") and not safe_role(guild.get_role(new["role"])):
             new["role"] = 0
+        channels = {c.id for c in guild.text_channels}
+        if section == "registro":
+            for key in EVENTS:
+                chosen = form.get("evch_" + key, "")
+                new["ev_" + key] = "ev_" + key in form
+                new["evch_" + key] = int(chosen) if chosen.isdigit() and int(chosen) in channels else 0
+        if section == "armadilha":
+            chosen, days = form.get("trap_ch", ""), form.get("trap_days", "")
+            new.update(trap_on="trap_on" in form, trap_reason=form.get("trap_reason", "")[:300],
+                       trap_ch=int(chosen) if chosen.isdigit() and int(chosen) in channels else 0,
+                       trap_days=min(int(days), 7) if days.isdigit() else 0,
+                       trap_action=form.get("trap_action") if form.get("trap_action") in ("kick", "ban", "mute") else "kick")
+        if section == "comandos":
+            cmds = dict(values.get("cmds", {}))
+            cmds.pop(form.get("delete", ""), None)
+            name, answer = form.get("cmd", "").strip().lower(), form.get("answer", "").strip()[:1500]
+            reserved = {*EN, *EN.values(), *BASIC, *PERMS, "gift", "giveaway", "topafeto",
+                        *getattr(B, "PREFIX_COMMANDS", ())}
+            if name and "delete" not in form:
+                if not re.fullmatch(r"[\w-]{1,20}", name) or name in reserved or not answer or len(cmds) >= 30:
+                    bad = "⚠️ Nome inválido ou já usado, resposta vazia ou limite de 30. "
+                else:
+                    cmds[name] = answer
+            new["cmds"] = cmds
         values.update(new, mode=form.get("mode", values["mode"]), invites=form.get("invites") == "1")
         test = form.get("test")
         if test in ("welcome", "leave"):
@@ -1141,13 +1207,13 @@ async def server(req):
                 await keep("invites", gid, int(values["invites"]))
             cfg[gid] = {**cfg.get(gid, {}), **new}
             await keep("cfg", gid, cfg[gid])
-            note = "✅ Salvo!"
+            note = bad or "✅ Salvo!"
     menu = ((html.escape(guild.name[:24]), tuple((f"/painel/{gid}/{k}", i, n) for k, (i, n) in SECTIONS.items())),
             ("VOLTAR", (("/painel", "2b05", "Seus servidores"),)))
     warn = ("<p>⚠️ Para funcionar, ligue o Server Members Intent e crie a variável MEMBERS_INTENT=1.</p>"
             if not MEMBERS and section in ("entrada", "autorole") else "")
     return dash(user, f"/painel/{gid}/{section}", SECTIONS[section][1],
-                f'<p><b>{note}</b></p>{warn}<form method="post" id="f" data-dirty="{dirty}" '
+                f'<p>{DESC.get(section, "")}</p><p><b>{note}</b></p>{warn}<form method="post" id="f" data-dirty="{dirty}" '
                 f'data-server="{html.escape(guild.name)}" data-count="{guild.member_count}">'
                 f'{fields(guild, section, values)}<div class="savebar"><span>Há alterações não salvas</span>'
                 f'<button type="reset" class="ghost">Redefinir</button><button>Salvar</button></div></form>{SAVE_BAR}', menu)
@@ -1166,7 +1232,7 @@ async def achievements_page(req):
         cards += tile(e, n, f"{B.fmt_num(goal)} {goals[key]}<br>{B.fmt_num(value)}/{B.fmt_num(goal)}",
                       f'<div class="bar"><i style="width:{100 * value // goal}%"></i></div>',
                       "on" if n in have else "off")
-    return dash(user, "/conquistas", "Conquistas",
+    return dash(user, "/conquistas", "Insígnias",
                 hero("1f3c5", f"Você liberou <b>{len(have)} de {len(ACH)}</b>. Elas são salvas sozinhas e não se "
                      "perdem, mesmo que você gaste as nuvens.") + f'<div class="tiles">{cards}</div>')
 
@@ -1263,6 +1329,59 @@ def fill(text, user, guild):
         "{count}", str(guild.member_count))
 
 
+async def log(guild, key, text):
+    conf = cfg.get(guild.id, {})
+    if not conf.get("ev_" + key, key == "delete"):
+        return
+    channel = guild.get_channel(conf.get("evch_" + key) or conf.get("log_ch") or 0)
+    if channel and channel.permissions_for(guild.me).send_messages:
+        try:
+            await channel.send(text[:2000], allowed_mentions=B.NO_PINGS)
+        except discord.HTTPException:
+            pass
+
+
+async def member_banned(guild, user):
+    await log(guild, "ban", f"🔨 {user} foi banido(a).")
+
+
+async def member_unbanned(guild, user):
+    await log(guild, "unban", f"🕊️ {user} foi desbanido(a).")
+
+
+async def edited(before, after):
+    if before.guild and not before.author.bot and before.content != after.content:
+        await log(before.guild, "edit", f"✏️ {before.author} editou em {before.channel.mention}:\n"
+                  f"> {before.content[:700]}\n**Depois:**\n> {after.content[:700]}")
+
+
+async def trap(message):
+    """Pune quem escreve no canal de armadilha. True se caiu."""
+    guild, author = message.guild, message.author
+    conf = cfg.get(guild.id, {}) if guild else {}
+    if (not conf.get("trap_on") or message.channel.id != conf.get("trap_ch") or author.bot
+            or not isinstance(author, discord.Member) or author.id == guild.owner_id
+            or message.channel.permissions_for(author).manage_messages):
+        return False
+    reason = conf.get("trap_reason") or "Caiu na armadilha"
+    action, seconds = conf.get("trap_action", "kick"), conf.get("trap_days", 1) * 86400
+    try:
+        if action == "mute":
+            await author.timeout(timedelta(days=1), reason=reason)
+            await message.delete()
+        elif action == "ban":
+            await author.ban(reason=reason, delete_message_seconds=seconds)
+        elif seconds:  # expulsar apagando mensagens = banir e desbanir
+            await author.ban(reason=reason, delete_message_seconds=seconds)
+            await guild.unban(author, reason="Expulsão pela armadilha")
+        else:
+            await author.kick(reason=reason)
+        await post(guild, "log_ch", f"🪤 {author} caiu na armadilha ({action}).")
+    except discord.HTTPException:
+        await post(guild, "log_ch", f"⚠️ {author} caiu na armadilha, mas não consegui punir. Confira meu cargo.")
+    return True
+
+
 async def member_join(member):
     conf = cfg.get(member.guild.id, {})
     role = member.guild.get_role(conf.get("role") or 0)
@@ -1271,12 +1390,14 @@ async def member_join(member):
             await member.add_roles(role, reason="Autorole")
         except discord.HTTPException:
             pass
+    await log(member.guild, "join", f"📥 {member} entrou.")
     await post(member.guild, "welcome_ch", fill(conf.get("welcome"), member, member.guild))
 
 
 async def member_leave(payload):
     guild = B.client.get_guild(payload.guild_id)
     if guild:
+        await log(guild, "leave", f"📤 {payload.user} saiu.")
         await post(guild, "leave_ch", fill(cfg.get(guild.id, {}).get("leave"), payload.user, guild))
 
 
@@ -1389,6 +1510,207 @@ async def basic_prefix(ctx, name, args):
     await basic(ctx, name, member, " ".join(args), number)
 
 
+# ---------------------------------------------------------------- perfil em imagem
+THEMES = {None: ("#9fd0ff", "#4a86e8"), "estrela": ("#ffe9a8", "#e0a100"), "gato": ("#ffd9b0", "#e07b39"),
+          "flor": ("#ffd0e4", "#e0558f"), "lua": ("#3b3f7a", "#14163a"), "fogo": ("#ffb08a", "#d63a1f"),
+          "coroa": ("#d9c2ff", "#7a45d1"), "diamante": ("#c5f6ff", "#1f9fb8"), "arco": ("#ffc2dd", "#6a8cff")}
+
+
+async def cmd_profile(ctx, user):
+    if not await B.guard(ctx):
+        return
+    async with ctx.thinking():
+        uid = user.id
+        now, have = await progress(uid), await achievements(uid)
+        top, bottom = THEMES.get(inventory(uid)["on"], THEMES[None])
+        # degradê na cor do título equipado
+        mask = Image.linear_gradient("L").resize((900, 520))
+        img = Image.composite(Image.new("RGB", (900, 520), bottom), Image.new("RGB", (900, 520), top), mask)
+        bg = inventory(uid).get("bg")
+        if bg == "sorteio":
+            mine = [k for k in owned(uid) if DECO[k][0] == "bg"]
+            bg = random.choice(mine) if mine else None
+        if bg in DECO:
+            img = background(bg)
+        d = ImageDraw.Draw(img)
+        look = DECO.get(inventory(uid).get("look"))
+        fill, ink = (look[3], look[4]) if look else ("white", "#1d2b53")
+        for x, y, r in () if bg else ((720, 70, 46), (770, 55, 60), (825, 75, 42), (600, 130, 22), (630, 122, 28), (660, 132, 20)):
+            d.ellipse((x - r, y - r, x + r, y + r), fill="white")
+        d.ellipse((42, 42, 238, 238), fill="white")
+        av, round_mask = await avatar(user, 180)
+        img.paste(av, (50, 50), round_mask)
+        title = SHOP.get(inventory(uid)["on"], (None, "Sem título"))[1]
+        d.text((265, 165), user.display_name[:18], font=font(52), fill="white", anchor="lm",
+               stroke_width=2, stroke_fill="#1d2b53")
+        d.text((265, 215), title, font=font(30), fill="white", anchor="lm", stroke_width=2, stroke_fill="#1d2b53")
+        rank = 1 + sum(a["total"] > now["money"] for a in B.store.aura.values())
+        mood = 30 if B.is_owner(user) else B.store.get_affinity(ctx.gid, uid)
+        boxes = (("Nuvens", B.fmt_num(now["money"])), ("Ranking", f"#{rank}"), ("Sequência", f"{now['best']} dias"),
+                 ("Conquistas", f"{len(have)}/{len(ACH)}"), ("Afeto da Cappie", f"{mood:+d}"),
+                 ("Itens", f"{now['items']}/{len(SHOP)}"))
+        for k, (label, value) in enumerate(boxes):
+            x, y = 40 + (k % 3) * 280, 265 + (k // 3) * 85
+            d.rounded_rectangle((x, y, x + 260, y + 72), 18, fill=fill)
+            d.text((x + 130, y + 22), label, font=font(20), fill=ink, anchor="mm")
+            d.text((x + 130, y + 50), value, font=font(30), fill=ink, anchor="mm")
+        d.rounded_rectangle((40, 440, 860, 500), 30, fill=fill)
+        other = married.get(uid)
+        partner = None
+        if other:
+            partner = B.client.get_user(other)
+            if not partner:
+                try:
+                    partner = await B.client.fetch_user(other)
+                except discord.HTTPException:
+                    pass
+        heart(d, 75, 462, 9, "#e63970" if other else "#b9bfd4")
+        if partner:
+            pav, pmask = await avatar(partner, 48)
+            img.paste(pav, (105, 446), pmask)
+        text = (f"Casado(a) com {partner.display_name[:18] if partner else 'alguém'} · {now['love']} pts"
+                if other else "Solteiro(a)")
+        d.text((170 if partner else 110, 470), text, font=font(28), fill=ink, anchor="lm")
+        file = as_file(img, "perfil.png")
+    if ctx.message:
+        await ctx.message.reply(file=file, mention_author=False)
+    else:
+        await ctx.interaction.followup.send(file=file)
+
+
+# ---------------------------------------------------------------- bugigangas, estilo do perfil e oráculo
+# id: (tipo, nome, preço, cor1, cor2)
+DECO = {"ceu": ("bg", "Céu estrelado", 25000, "#141a4a", "#4b3a8f"), "doce": ("bg", "Chuva de corações", 20000, "#ffb3d1", "#ff6fa5"),
+        "mar": ("bg", "Bolhas do mar", 18000, "#0f7ea8", "#6fe0d5"), "tarde": ("bg", "Fim de tarde", 22000, "#ff9966", "#8a4f9e"),
+        "menta": ("bg", "Nuvens de menta", 15000, "#bdf5d8", "#4cc49a"), "brasa": ("bg", "Noite em brasa", 30000, "#3a0d0d", "#e0551f"),
+        "noite": ("look", "Estilo noturno", 40000, "#1d2038", "#e8ecff"), "rosa": ("look", "Estilo rosinha", 35000, "#ffe3ef", "#8a1e52"),
+        "ouro": ("look", "Estilo dourado", 90000, "#fff1c2", "#7a5300")}
+SHAPES = {"ceu": "star", "doce": "heart", "mar": "dot", "tarde": "dot", "menta": "cloud", "brasa": "star"}
+ORACLE = 3000
+bribes: dict[tuple, list] = {}
+
+
+def owned(uid):
+    return inventory(uid).setdefault("deco", [])
+
+
+def today_offers():
+    day = datetime.now(timezone(timedelta(hours=-3))).toordinal()
+    rng = random.Random(day)
+    bgs = [k for k, v in DECO.items() if v[0] == "bg"]
+    return rng.sample(bgs, 3) + [rng.choice([k for k, v in DECO.items() if v[0] == "look"])]
+
+
+def background(key):
+    _, _, _, c1, c2 = DECO[key]
+    mask = Image.linear_gradient("L").resize((900, 520))
+    img = Image.composite(Image.new("RGB", (900, 520), c2), Image.new("RGB", (900, 520), c1), mask)
+    d, rng = ImageDraw.Draw(img), random.Random(key)
+    for _ in range(46):
+        x, y, r = rng.randrange(900), rng.randrange(520), rng.randrange(6, 18)
+        shape = SHAPES[key]
+        if shape == "heart":
+            heart(d, x, y, r // 2 + 3, "#ffffff")
+        elif shape == "cloud":
+            for dx, k in ((-r, .8), (0, 1.2), (r, .8)):
+                d.ellipse((x + dx - r * k, y - r * k, x + dx + r * k, y + r * k), fill="#ffffff")
+        elif shape == "star":
+            d.polygon([(x, y - r), (x + r / 4, y - r / 4), (x + r, y), (x + r / 4, y + r / 4), (x, y + r),
+                       (x - r / 4, y + r / 4), (x - r, y), (x - r / 4, y - r / 4)], fill="#ffe9a8")
+        else:
+            d.ellipse((x - r, y - r, x + r, y + r), outline="#ffffff", width=3)
+    return img
+
+
+async def preview(req):
+    key = req.match_info["key"]
+    if DECO.get(key, ("",))[0] != "bg":
+        raise web.HTTPNotFound()
+    buf = io.BytesIO()
+    background(key).resize((450, 260)).save(buf, "PNG")
+    return web.Response(body=buf.getvalue(), content_type="image/png", headers={"Cache-Control": "max-age=86400"})
+
+
+def deco_tile(uid, key, price=True):
+    kind, name, cost, c1, c2 = DECO[key]
+    pic = (f'<img src="/fundo/{key}" alt="" style="width:100%;height:auto">' if kind == "bg" else
+           f'<div style="width:100%;padding:28px 0;border-radius:10px;background:{c1};color:{c2}">Aa 123</div>')
+    has, using = key in owned(uid), inventory(uid).get(kind) == key
+    label = "✔ Em uso" if using else "Ativar" if has else f"Comprar · {B.fmt_num(cost)}"
+    return (f'<form class="tile {"on" if using else ""}" method="post">{pic}<b>{name}</b>'
+            f'<small>{"Fundo" if kind == "bg" else "Estilo"} de perfil</small>'
+            f'<button name="key" value="{key}">{label}</button></form>')
+
+
+async def cosmetics(req):
+    user, _ = await logged(req)
+    uid, shop = int(user["i"]), req.path == "/bugigangas"
+    inv, note = inventory(uid), ""
+    if req.method == "POST" and not B.store.off:
+        key = (await req.post()).get("key")
+        if key in ("", "sorteio"):
+            inv["bg"] = key or None
+            if not key:
+                inv["look"] = None
+        elif key in DECO:
+            if key not in owned(uid):
+                cost = DECO[key][2]
+                if key not in today_offers() or uid in B.busy or await B.store.claim_aura(uid) < cost:
+                    note = "⚠️ Faltam nuvens, há um desafio aberto ou o item saiu da loja."
+                elif key not in owned(uid):  # sem await até marcar: não cobra duas vezes
+                    owned(uid).append(key)
+                    await B.store.add_aura(uid, -cost)
+            if key in owned(uid):
+                inv[DECO[key][0]] = key
+        await keep("inv", uid, inv)
+    money = f"Saldo: <b>{B.fmt_num(await B.store.claim_aura(uid))} nuvens</b>"
+    if shop:
+        cards = "".join(deco_tile(uid, k) for k in today_offers())
+        return dash(user, "/bugigangas", "Lojinha de bugigangas", hero("1f6cd", "Todo dia à meia-noite (Brasília) "
+                    f"chegam itens novos. O que você compra fica para sempre.<br>{money}") + countdown().replace("Próximo daily em", "Itens novos em")
+                    + COUNT_JS + f'<p>{note}</p><div class="tiles">{cards}</div>')
+    basics = ('<form method="post"><button name="key" value="">Visual padrão</button> '
+              '<button name="key" value="sorteio">🔀 Fundo aleatório</button></form>')
+    cards = "".join(deco_tile(uid, k) for k in owned(uid)) or "<p>Você ainda não comprou nada.</p>"
+    return dash(user, "/estilo", "Meu perfil", hero("1f5bc", "Escolha o fundo e o estilo do seu /profile. "
+                f"O fundo aleatório troca a cada vez.<br>{money}") + basics + f'<h2>Sua coleção</h2><div class="tiles">{cards}</div>')
+
+
+COUNT_JS = """<script>const c=document.querySelector('[data-reset]'),t=()=>{const s=Math.max(0,c.dataset.reset-Date.now()/1000|0);
+c.textContent=[s/3600,s/60%60,s%60].map(n=>String(n|0).padStart(2,'0')).join(':')};t();setInterval(t,1000)</script>"""
+
+
+async def oracle(req):
+    user, _ = await logged(req)
+    uid, note = int(user["i"]), ""
+    if req.method == "POST" and not B.store.off:
+        form = await req.post()
+        other, pct = form.get("other", "").strip(), form.get("pct", "")
+        if not (re.fullmatch(r"\d{15,20}", other) and int(other) != uid and pct.isdigit() and int(pct) <= 100):
+            note = "⚠️ Preencha com o ID de outra pessoa e um número de 0 a 100."
+        elif married.get(uid) == int(other):
+            note = "⚠️ Vocês são casados: o oráculo não mexe no 100%."
+        elif uid in B.busy or await B.store.claim_aura(uid) < ORACLE:
+            note = "⚠️ O oráculo não trabalha de graça."
+        else:
+            key = tuple(sorted((uid, int(other))))
+            await B.store.add_aura(uid, -ORACLE)
+            bribes[key] = [int(pct), int(datetime.now().timestamp()) + 7 * 86400]
+            await keep("ship", f"{key[0]}:{key[1]}", bribes[key])
+            note = f"🔮 O oráculo mudou de ideia: {pct}% por uma semana."
+    return dash(user, "/oraculo", "Subornar o oráculo", hero("1f52e", "O oráculo do ship nunca erra... mas "
+                f"{B.fmt_num(ORACLE)} nuvens ajudam ele a rever a opinião. O efeito dura 7 dias.")
+                + f'<p><b>{note}</b></p><form method="post">' + box_("ID da outra pessoa", "No Discord, ative o Modo "
+                "desenvolvedor e use Copiar ID.", '<input name="other" inputmode="numeric" maxlength="20">')
+                + box_("Nova porcentagem", "De 0 a 100.", '<input name="pct" type="number" min="0" max="100" value="100">')
+                + f'<button>Subornar por {B.fmt_num(ORACLE)}</button></form>')
+
+
+def box_(title, about, control):
+    return (f'<div class="card" style="display:block;margin-bottom:12px"><b>{title}</b>'
+            f'<small style="display:block">{about}</small>{control}</div>')
+
+
 # inglês -> nome interno
 EN = {"help": "ajuda", "today": "hoje", "clouds": "nuvens", "duel": "duelo", "compliment": "elogiar",
       "judge": "julgar", "mood": "humor", "profile": "perfil", "forget": "esquecer", "tod": "vd",
@@ -1434,6 +1756,9 @@ async def start():
             no_invites.add(int(r["key"].split(":")[1]))
         for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'cfg:%'"):
             cfg[int(r["key"][4:])] = json.loads(r["value"])
+        for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'ship:%'"):
+            _, x, y = r["key"].split(":")
+            bribes[(int(x), int(y))] = json.loads(r["value"])
         for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'love:%'"):
             _, x, y = r["key"].split(":")
             love[(int(x), int(y))] = int(r["value"])
@@ -1447,7 +1772,10 @@ async def start():
                         web.get(r"/painel/{gid:\d+}", server), web.post(r"/painel/{gid:\d+}", server),
                         web.get(r"/painel/{gid:\d+}/{sec}", server), web.post(r"/painel/{gid:\d+}/{sec}", server),
                         web.get("/conquistas", achievements_page), web.get("/inicio", overview),
-                        web.get("/ranking", ranking), web.get("/comandos", commands_page), web.get("/cappie.jpg", picture)])
+                        web.get("/ranking", ranking), web.get("/fundo/{key}", preview),
+                        web.get("/bugigangas", cosmetics), web.post("/bugigangas", cosmetics),
+                        web.get("/estilo", cosmetics), web.post("/estilo", cosmetics),
+                        web.get("/oraculo", oracle), web.post("/oraculo", oracle), web.get("/comandos", commands_page), web.get("/cappie.jpg", picture)])
         runner = web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "8080"))).start()
@@ -1497,6 +1825,7 @@ def setup(module):
             c.name = pt_en[c.name]
             B.tree.add_command(c)
 
+    B.cmd_perfil = cmd_profile
     mod_slash()
     basic_slash()
     if MEMBERS:  # só liga se o intent foi ativado no Developer Portal
@@ -1547,6 +1876,14 @@ def setup(module):
     on_message = B.client.on_message
 
     async def guarded(message):
+        if await trap(message):
+            return
+        text = message.content.strip()
+        if message.guild and not message.author.bot and text.lower().startswith(B.PREFIX):
+            words_ = text[len(B.PREFIX):].split()
+            answer = cfg.get(message.guild.id, {}).get("cmds", {}).get(words_[0].lower() if words_ else "")
+            if answer and not B.store.off and not B.store.is_blocked(message.guild.id, message.author.id):
+                return await message.channel.send(answer, allowed_mentions=B.NO_PINGS)
         if (message.guild and message.guild.id in no_invites and not message.author.bot
                 and INVITE.search(message.content)
                 and not message.channel.permissions_for(message.author).manage_messages):
@@ -1569,10 +1906,13 @@ def setup(module):
 
     async def deleted(message):
         if message.guild and not message.author.bot:
-            await post(message.guild, "log_ch", f"🗑️ Mensagem de {message.author} apagada em "
+            await log(message.guild, "delete", f"🗑️ Mensagem de {message.author} apagada em "
                        f"{message.channel.mention}:\n> {message.content[:1500] or '(sem texto)'}")
 
     B.client.on_message_delete = deleted
+    B.client.on_message_edit = edited
+    B.client.on_member_ban = member_banned
+    B.client.on_member_unban = member_unbanned
     hook = B.client.setup_hook
 
     async def setup_hook():
