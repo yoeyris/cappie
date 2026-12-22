@@ -1,7 +1,7 @@
 """Novidades: daily no site, RP, casamento e imagens de ship/tops."""
 import asyncio, base64, hashlib, hmac, html, io, json, os, random, re, secrets
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import aiohttp, discord
 from aiohttp import web
@@ -137,6 +137,54 @@ async def top5():
     return f'<aside class="top5"><b>🏆 Top 5 de nuvens</b>{rows}</aside>' if rows else ""
 
 
+def doodles(color):
+    """Fundo de rabiscos próprios: nuvens, corações, estrelas, carinhas e brilhos."""
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" fill="none" stroke="{color}" '
+           'stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">'
+           '<path d="M24 52c-12 0-12-18 2-18 2-16 26-16 30-2 14-4 20 20 2 20z"/>'
+           '<path d="M170 40c-8-14-28 0 0 20 28-20 8-34 0-20z"/><path d="M108 92l6 13 14 2-10 10 3 14-13-7-13 7 3-14-10-10 14-2z"/>'
+           '<circle cx="52" cy="160" r="22"/><path d="M43 155h1M61 155h1M43 168q9 8 18 0"/>'
+           '<path d="M180 140v24M168 152h24M208 100l8 8M216 100l-8 8M120 200q10-14 20 0t20 0"/>'
+           '<path d="M196 202h26v22h-26zM196 211h26M209 202v22M209 202q-12-14 0 0q12-14 0 0"/></svg>')
+    return f'url("data:image/svg+xml,{quote(svg)}")'
+
+
+POLISH = f"""body{{font-size:15px;background:#f4f9ff {doodles("#c3dbf5")};animation:pan 40s linear infinite}}
+@keyframes pan{{to{{background-position:240px 240px}}}}@keyframes up{{from{{opacity:0;transform:translateY(16px)}}}}
+nav{{position:sticky;top:0;z-index:9;padding:8px 4vw;background:#3f8cf0;gap:6px;flex-wrap:wrap;justify-content:flex-start}}
+nav>a:not(.brand):not(.in){{padding:6px 10px;border-radius:8px;font-size:14px;transition:.2s}}
+nav>a:not(.brand):not(.in):hover{{background:#ffffff2e;transform:translateY(-1px)}}nav img{{width:30px;height:30px}}
+nav .theme{{margin-left:auto;padding:2px 8px;font-size:18px}}nav .in{{padding:5px 16px}}.menu{{top:42px}}
+main{{max-width:680px;margin:0 auto;min-height:calc(100vh - 52px);border-radius:0;padding:28px 28px 40px;
+box-shadow:0 0 30px #24305e1f;animation:up .5s ease-out}}main>*{{animation:up .6s ease-out both}}
+h1{{font-size:40px}}main button,main .b{{font-size:15px;padding:10px 24px;transition:.2s}}
+main button:hover,main .b:hover{{transform:translateY(-2px) scale(1.03);box-shadow:0 6px 16px #24305e44}}
+.gift{{width:96px;height:88px;margin:46px auto 26px;background:linear-gradient(90deg,transparent 39px,#e33e4e 39px 57px,transparent 57px),linear-gradient(#9fd0ff,#6fb0f7);
+animation:hover 3.5s ease-in-out infinite}}@keyframes hover{{50%{{translate:0 -10px;rotate:3deg}}}}
+.gift:before{{height:22px;background:linear-gradient(90deg,transparent 46px,#e33e4e 46px 66px,transparent 66px),#5ea4f2}}
+.gift:after{{top:-46px;font-size:42px}}.big{{font-size:36px}}
+.ad{{transition:.2s;font-size:14px}}.ad:hover{{transform:scale(1.02)}}.ad img,.ad i{{width:54px;height:54px;line-height:54px}}
+html.dark body{{background:#0e1230 {doodles("#252d63")}}}"""
+
+DASH_POLISH = f"""body{{font-size:14px;background:#171927 {doodles("#22253a")};animation:pan 40s linear infinite}}
+@keyframes pan{{to{{background-position:240px 240px}}}}@keyframes up{{from{{opacity:0;transform:translateY(14px)}}}}
+aside{{width:220px;padding:12px;position:sticky;top:0;height:100vh;overflow-y:auto;box-shadow:4px 0 20px #0006}}
+.logo{{font-size:30px}}h4{{font-size:11px;letter-spacing:1px;margin:14px 8px 4px}}
+aside a{{padding:6px 10px;transition:.2s}}aside a:hover{{transform:translateX(4px)}}
+aside a.on{{box-shadow:inset 3px 0 #7db7f0}}section{{padding:22px;max-width:860px;animation:up .45s ease-out}}
+h1{{font:700 30px 'Pacifico',cursive;margin:4px 0 18px}}h2{{font-size:16px}}.hero{{padding:12px 18px;border-radius:14px;
+background-size:200% 100%;background-image:linear-gradient(120deg,#2b3a78,#4a86e8,#6b5bd6,#2b3a78);animation:flow 9s linear infinite}}
+@keyframes flow{{to{{background-position:200% 0}}}}.hero .ico{{width:36px;height:36px}}
+.tiles{{grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px}}.tile{{padding:14px 12px;gap:6px;border-radius:14px;animation:up .5s ease-out both}}
+.tile .ico{{width:32px;height:32px;transition:.25s}}.tile:hover{{box-shadow:0 8px 22px #4a86e855}}.tile:hover .ico{{transform:scale(1.25) rotate(-8deg)}}
+.card{{padding:12px;transition:.2s;animation:up .5s ease-out both}}.card:hover{{transform:translateY(-2px);background:#272a42}}
+.card img:not(.ico){{width:44px;height:44px}}.btn,button{{padding:7px 14px;font-size:13px;transition:.2s}}
+.btn:hover,button:hover{{filter:brightness(1.15);transform:translateY(-1px)}}
+@media(max-width:720px){{aside{{width:100%;height:auto;position:static}}aside h4{{display:none}}.logo{{font-size:24px}}
+aside a{{display:inline-block}}}}
+@media(prefers-reduced-motion:reduce){{*{{animation:none!important;transition:none!important}}}}"""
+
+
 def page(body: str, user: dict = None, opened: bool = False, extra: str = "", title: str = "Prêmio diário"):
     gift_box = "" if title != "Prêmio diário" else f'<div class="gift{" open" if opened else ""}"></div>'
     right = '<a class="in" href="/login">Login</a>'
@@ -149,7 +197,7 @@ def page(body: str, user: dict = None, opened: bool = False, extra: str = "", ti
     return web.Response(content_type="text/html", text=f'''<!doctype html><html lang="pt-BR"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Daily da Cappie</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;800&family=Pacifico&display=swap">
-<style>{CSS}{MENU_CSS}{FX_CSS}</style>
+<style>{CSS}{MENU_CSS}{FX_CSS}{POLISH}</style>
 <script>try{{if(localStorage.t==='d'||(!localStorage.t&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark')}}catch(e){{}}</script><nav><a class="brand" href="/"><img src="{cappie_url()}" alt="">Cappie</a><a href="/">🎁 Daily</a><a href="/loja">🛒 Lojinha</a><a href="/inicio">⚙️ Painel</a><button class="theme" onclick="theme()" aria-label="Modo noturno">🌓</button>{right}</nav>{SKY}
 <main><h1>{title}</h1>{gift_box}{body}
 <small>Um resgate por dia, uma conta por pessoa. No 7º dia seguido o prêmio dobra.</small></main>{extra}{JS}</html>''')
@@ -941,7 +989,7 @@ def dash(user, active, title, content):
     return web.Response(content_type="text/html", text=f'''<!doctype html><html lang="pt-BR"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)} · Cappie</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;800&family=Pacifico&display=swap">
-<style>{DASH_CSS}</style><aside><div class="logo">Cappie</div>{menu}<div class="who"><img src="{html.escape(user["a"])}" alt="">
+<style>{DASH_CSS}{DASH_POLISH}</style><aside><div class="logo">Cappie</div>{menu}<div class="who"><img src="{html.escape(user["a"])}" alt="">
 <b>{html.escape(user["n"])}</b></div><form method="post" action="/logout"><button>Sair</button></form></aside>
 <section><h1>{html.escape(title)}</h1>{content}</section></html>''')
 
