@@ -99,6 +99,16 @@ const c=document.querySelector('[data-reset]');
 if(c){const tick=()=>{const s=Math.max(0,Math.floor(c.dataset.reset-Date.now()/1000));
 c.textContent=[s/3600,s/60%60,s%60].map(n=>String(Math.floor(n)).padStart(2,'0')).join(':');
 if(!s)location.href='/'};tick();setInterval(tick,1000)}
+// musiquinha original gerada no navegador (sem arquivo de áudio)
+function jingle(ac){const t=ac.currentTime+.05;
+[523,659,784,1047,880,1047,1319,1568].forEach((f,i)=>{const o=ac.createOscillator(),g=ac.createGain(),a=t+i*.16;
+o.type='triangle';o.frequency.value=f;g.gain.setValueAtTime(.0001,a);g.gain.exponentialRampToValueAtTime(.2,a+.02);
+g.gain.exponentialRampToValueAtTime(.0001,a+(i<7?.22:.8));o.connect(g).connect(ac.destination);o.start(a);o.stop(a+.85)})}
+if(document.querySelector('.gift.open')){const ac=new (window.AudioContext||window.webkitAudioContext)();
+const play=()=>ac.resume().then(()=>jingle(ac));
+if(ac.state==='running')jingle(ac);else addEventListener('pointerdown',play,{once:true});
+const b=document.createElement('button');b.textContent='🔊 Ouvir a musiquinha';
+b.onpointerdown=e=>{e.stopPropagation();play()};document.querySelector('main').append(b)}
 </script>"""
 
 
