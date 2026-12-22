@@ -177,6 +177,33 @@ async def check_vip(token):
     return any(g["id"] == p[0] for g in guilds for p in SPONSORS)
 
 
+# (pergunta, [(resposta, reação), (resposta, reação)])
+QUESTIONS = [
+    ("Nuvem tem gosto de quê?", [("Algodão-doce", "Errado, mas respeito."), ("Chuva sem sal", "Gourmet demais.")]),
+    ("Você dorme de meia?", [("Claro, sou civilizado", "Pezinho quentinho aprovado."), ("Nunca, sou livre", "Seus dedos pedem socorro.")]),
+    ("Um pombo te encara. O que você faz?", [("Encaro de volta", "O pombo anotou seu nome."), ("Peço desculpa", "Ele vai pensar no caso.")]),
+    ("Feijão vai por cima ou por baixo do arroz?", [("Por cima", "A ordem natural das coisas."), ("Por baixo", "Vou fingir que não li.")]),
+    ("Quantos travesseiros é exagero?", [("Três", "Amador."), ("Não existe exagero", "Rei do conforto.")]),
+    ("Se seu gato falasse, ele te elogiaria?", [("Com certeza", "Que confiança bonita."), ("Ele me processaria", "E ganharia.")]),
+    ("Abacaxi na pizza?", [("Sim!", "Polêmica registrada."), ("Jamais!", "O abacaxi chorou.")]),
+    ("Você lê os termos de uso?", [("Leio tudinho", "Mentir é feio."), ("Aceito no escuro", "Sinceridade paga bem.")]),
+]
+
+
+def question(uid):
+    day = datetime.now(timezone(timedelta(hours=-3))).toordinal()
+    return QUESTIONS[(uid + day) % len(QUESTIONS)]
+
+
+def gains(uid):
+    info = B.store.earned.get(uid)
+    if not info:
+        return ""
+    rows = "".join(f"<br>{d[8:10]}/{d[5:7]}: <b>+{B.fmt_num(v)}</b>" for d, v in reversed(info["last"]))
+    return (f"<p>💰 Ganho no site: <b>{B.fmt_num(info['total'])}</b> nuvens</p>"
+            f"<details><summary>Ver últimos resgates</summary><p>{rows}</p></details>")
+
+
 async def home(req):
     user = session(req)
     if not user:
@@ -193,7 +220,11 @@ async def home(req):
     if last == B.today_br():
         body += "<p>Você já pegou hoje. Volte amanhã!</p>" + countdown()
     else:
-        body += '<form method="post" action="/claim"><button>Pegar minhas nuvens</button></form>'
+        q, answers = question(uid)
+        buttons = " ".join(f'<button name="r" value="{n}">{html.escape(a)}</button>' for n, (a, _) in enumerate(answers))
+        body += (f'<form method="post" action="/claim"><p><b>{q}</b></p>{buttons}'
+                 '<small>Responda qualquer uma para ganhar suas nuvens.</small></form>')
+    body += gains(uid)
     body += f"<p>Bônus de {BONUS}x ativo!</p>" if vip else sponsor_links()
     return page(body, user, extra=await top5())
 
@@ -262,14 +293,20 @@ async def claim(req):
         gain = int(gain * BONUS)
     if days % 7 == 0:
         gain *= 2
+    reaction = question(uid)[1][1 if (await req.post()).get("r") == "1" else 0][1]
     total = await st.add_aura(uid, gain)
+    info = st.earned.setdefault(uid, {"total": 0, "last": []})
+    info["total"] += gain
+    info["last"] = (info["last"] + [[today, gain]])[-7:]
+    await st._exec("INSERT INTO bot_state (key, value) VALUES ($1, $2) "
+                   "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", f"earned:{uid}", json.dumps(info))
     await st._exec("INSERT INTO bot_state (key, value) VALUES ($1, $2) "
                    "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", f"daily:{uid}", today)
     await st._exec("INSERT INTO bot_state (key, value) VALUES ($1, $2) "
                    "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", f"streak:{uid}", str(days))
     extra_msg = "<p>🎉 Sétimo dia seguido: prêmio dobrado!</p>" if days % 7 == 0 else ""
-    return page(f'<p class="big">+<span data-count="{gain}">{B.fmt_num(gain)}</span> ☁️</p>{extra_msg}'
-                f"<p>Total: {B.fmt_num(total)} nuvens</p><p>🔥 Sequência: {days} dia(s)</p>" + countdown(),
+    return page(f'<p><i>{reaction}</i></p><p>Você ganhou:</p><p class="big">+<span data-count="{gain}">{B.fmt_num(gain)}</span> ☁️</p>{extra_msg}'
+                f"<p>Total: {B.fmt_num(total)} nuvens</p><p>🔥 Sequência: {days} dia(s)</p>" + gains(uid) + countdown(),
                 user, opened=True, extra=await top5())
 
 
@@ -595,7 +632,7 @@ HELP = ("**Fale comigo:** me marque ou responda uma mensagem minha. Comandos com
 # ---------------------------------------------------------------- ligação com o bot
 async def start():
     st = B.store
-    st.daily, st.streak = {}, {}
+    st.daily, st.streak, st.earned = {}, {}, {}
     if st.pool:
         await st._exec("CREATE TABLE IF NOT EXISTS marriages (a BIGINT PRIMARY KEY, b BIGINT NOT NULL)")
         for r in await st.pool.fetch("SELECT a, b FROM marriages"):
@@ -604,6 +641,8 @@ async def start():
             st.daily[int(r["key"][6:])] = r["value"]
         for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'streak:%'"):
             st.streak[int(r["key"][7:])] = int(r["value"])
+        for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'earned:%'"):
+            st.earned[int(r["key"][7:])] = json.loads(r["value"])
         for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'love:%'"):
             _, x, y = r["key"].split(":")
             love[(int(x), int(y))] = int(r["value"])
