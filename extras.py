@@ -137,7 +137,8 @@ async def top5():
     return f'<aside class="top5"><b>🏆 Top 5 de nuvens</b>{rows}</aside>' if rows else ""
 
 
-def page(body: str, user: dict = None, opened: bool = False, extra: str = ""):
+def page(body: str, user: dict = None, opened: bool = False, extra: str = "", title: str = "Prêmio diário"):
+    gift_box = "" if title != "Prêmio diário" else f'<div class="gift{" open" if opened else ""}"></div>'
     right = '<a class="in" href="/login">Login</a>'
     if user:
         right = f'''<details class="me"><summary><img src="{html.escape(user["a"])}" alt="">
@@ -149,8 +150,8 @@ def page(body: str, user: dict = None, opened: bool = False, extra: str = ""):
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Daily da Cappie</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;800&family=Pacifico&display=swap">
 <style>{CSS}{MENU_CSS}{FX_CSS}</style>
-<script>try{{if(localStorage.t==='d'||(!localStorage.t&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark')}}catch(e){{}}</script><nav><a class="brand" href="/"><img src="{cappie_url()}" alt="">Cappie</a><button class="theme" onclick="theme()" aria-label="Modo noturno">🌓</button>{right}</nav>{SKY}
-<main><h1>Prêmio diário</h1><div class="gift{' open' if opened else ''}"></div>{body}
+<script>try{{if(localStorage.t==='d'||(!localStorage.t&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark')}}catch(e){{}}</script><nav><a class="brand" href="/"><img src="{cappie_url()}" alt="">Cappie</a><a href="/">🎁 Daily</a><a href="/loja">🛒 Lojinha</a><a href="/painel">⚙️ Painel</a><button class="theme" onclick="theme()" aria-label="Modo noturno">🌓</button>{right}</nav>{SKY}
+<main><h1>{title}</h1>{gift_box}{body}
 <small>Um resgate por dia, uma conta por pessoa. No 7º dia seguido o prêmio dobra.</small></main>{extra}{JS}</html>''')
 
 
@@ -177,13 +178,9 @@ def session(req):
 
 async def check_vip(token):
     """True/False se é membro de um patrocinador; None se o login venceu."""
-    async with aiohttp.ClientSession() as s:
-        async with s.get(API + "/users/@me/guilds", headers={"Authorization": "Bearer " + token}) as r:
-            if r.status == 401:
-                return None
-            guilds = await r.json()
-    if not isinstance(guilds, list):
-        raise web.HTTPServiceUnavailable(text="O Discord pediu um tempinho. Recarregue a página.")
+    guilds = await get_guilds(token)
+    if guilds is None:
+        return None
     return any(g["id"] == p[0] for g in guilds for p in SPONSORS)
 
 
@@ -359,6 +356,7 @@ async def cmd_rp(ctx, kind, target):
     if await add_love(ctx.author.id, target.id, kind):
         e.set_footer(text="💞 O casal ganhou pontos de afinidade!")
     await ctx.send(embed=e)
+    await bump(ctx.author.id, "rp")
 
 
 # ---------------------------------------------------------------- casamento
@@ -695,6 +693,304 @@ async def mod_prefix(ctx, action, args):
     await moderate(ctx, action, member, minutes, " ".join(rest) or "sem motivo")
 
 
+# ---------------------------------------------------------------- loja, presentes, conquistas, sorteios
+SHOP = {"estrela": ("⭐", "Estrelinha", 5000), "gato": ("🐱", "Pessoa dos gatos", 8000),
+        "flor": ("🌸", "Florzinha", 10000), "lua": ("🌙", "Dono da madrugada", 15000),
+        "fogo": ("🔥", "Lenda do chat", 30000), "coroa": ("👑", "Realeza das nuvens", 75000),
+        "diamante": ("💎", "Podre de rico", 200000), "arco": ("🌈", "Dono do céu", 500000)}
+GIFTS = {"flowers": ("💐", "flores", 1000, 20), "chocolate": ("🍫", "chocolate", 2500, 60),
+         "teddy": ("🧸", "um ursinho", 5000, 130), "ring": ("💍", "um anel", 15000, 450)}
+# (emoji, nome, o que mede, meta)
+ACH = [("🌱", "Primeiro passo", "best", 1), ("🔥", "Três seguidos", "best", 3), ("📅", "Semana perfeita", "best", 7),
+       ("🏅", "Mês inteiro", "best", 30), ("🪙", "Poupador", "money", 25000), ("💰", "Cofre cheio", "money", 100000),
+       ("🏦", "Banco ambulante", "money", 500000), ("💒", "Sim, aceito", "wed", 1), ("💞", "Casal fofo", "love", 100),
+       ("💖", "Grude", "love", 500), ("👩‍❤️‍👨", "Almas gêmeas", "love", 2000), ("🎀", "Mimo", "gifts", 1),
+       ("🎁", "Coração generoso", "gifts", 10), ("🤗", "Carinhoso", "rp", 10), ("🫂", "Fábrica de abraços", "rp", 100),
+       ("🛒", "Primeira compra", "items", 1), ("🛍️", "Colecionador", "items", 4), ("🏆", "Tem tudo", "items", len(SHOP)),
+       ("🍀", "Sortudo", "wins", 1), ("🎰", "Pé quente", "wins", 5)]
+
+
+async def keep(kind, uid, data):
+    await B.store._exec("INSERT INTO bot_state (key, value) VALUES ($1, $2) ON CONFLICT (key) "
+                        "DO UPDATE SET value = EXCLUDED.value", f"{kind}:{uid}", json.dumps(data))
+
+
+def inventory(uid):
+    return B.store.inv.setdefault(uid, {"items": [], "on": None})
+
+
+async def bump(uid, field, n=1):
+    st = B.store.stats.setdefault(uid, {})
+    st[field] = st.get(field, 0) + n
+    await keep("stats", uid, st)
+
+
+async def achievements(uid):
+    st = B.store.stats.setdefault(uid, {})
+    other = married.get(uid)
+    now = {"best": B.store.streak.get(uid, 0), "money": await B.store.claim_aura(uid), "wed": int(other is not None),
+           "love": love.get(tuple(sorted((uid, other))), 0) if other else 0, "items": len(inventory(uid)["items"])}
+    have = set(st.get("ach", []))
+    new = {n for _, n, key, goal in ACH if now.get(key, st.get(key, 0)) >= goal} - have
+    if new:
+        st["ach"] = sorted(have | new)
+        await keep("stats", uid, st)
+    return have | new
+
+
+def title_of(uid):
+    item = SHOP.get(inventory(uid)["on"])
+    return f"{item[0]} {item[1]}" if item else "sem título"
+
+
+async def cmd_achievements(ctx):
+    have = await achievements(ctx.author.id)
+    goals = {"best": "dias seguidos", "money": "nuvens guardadas", "wed": "casamento", "love": "pontos de casal",
+             "gifts": "presentes", "rp": "ações de RP", "items": "itens", "wins": "sorteios ganhos"}
+    text = "\n".join(f"{e if n in have else '🔒'} **{n}**: {g} {goals[k]}" for e, n, k, g in ACH)
+    await ctx.send(embed=discord.Embed(title=f"Conquistas ({len(have)}/{len(ACH)})", color=0x7DB7F0,
+                                       description=f"Título: {title_of(ctx.author.id)}\n\n{text}"))
+
+
+async def cmd_shop(ctx):
+    if not SITE_URL:
+        return await ctx.send("O site ainda não foi configurado.")
+    view = discord.ui.View()
+    view.add_item(discord.ui.Button(label="Abrir a Lojinha de Nuvens", emoji="🛒", url=SITE_URL + "/loja"))
+    await ctx.send("☁️ Gaste suas nuvens em emblemas e títulos!", view=view)
+
+
+async def cmd_gift(ctx, item: str = ""):
+    other = married.get(ctx.author.id)
+    if other is None:
+        return await ctx.send("Presentes são para casais. Use `/marry` primeiro.", ephemeral=True)
+    if item not in GIFTS:
+        return await ctx.send("Escolha: " + ", ".join(f"`{k}` ({B.fmt_num(v[2])})" for k, v in GIFTS.items()))
+    emoji, name, price, pts = GIFTS[item]
+    uid = ctx.author.id
+    if uid in B.busy or await B.store.claim_aura(uid) < price:
+        return await ctx.send("Faltam nuvens ou você está em um desafio.", ephemeral=True)
+    await B.store.add_aura(uid, -price)
+    key = tuple(sorted((uid, other)))
+    love[key] = love.get(key, 0) + pts
+    await B.store._exec("INSERT INTO bot_state (key, value) VALUES ($1, $2) ON CONFLICT (key) "
+                        "DO UPDATE SET value = EXCLUDED.value", f"love:{key[0]}:{key[1]}", str(love[key]))
+    await bump(uid, "gifts")
+    await ctx.send(f"{emoji} {ctx.author.mention} deu {name} para <@{other}>! **+{pts}** pontos de afinidade.")
+
+
+async def shop_page(req, note=""):
+    user = session(req)
+    if not user:
+        return page('<p class="warn">Faça login para usar a lojinha.</p><a class="b" href="/login">Entrar</a>',
+                    title="Lojinha de nuvens")
+    uid = int(user["i"])
+    inv = inventory(uid)
+    cards = ""
+    for key, (emoji, name, price) in SHOP.items():
+        label = "Em uso" if inv["on"] == key else "Usar" if key in inv["items"] else f"☁️ {B.fmt_num(price)}"
+        cards += (f'<form method="post" action="/loja"><p style="font-size:44px;margin:0">{emoji}</p><p>{name}</p>'
+                  f'<button name="item" value="{key}">{label}</button></form>')
+    grid = f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px">{cards}</div>'
+    return page(f"<p><b>{note}</b></p><p>Seu saldo: ☁️ {B.fmt_num(await B.store.claim_aura(uid))}</p>{grid}",
+                user, title="Lojinha de nuvens")
+
+
+async def buy(req):
+    user = session(req)
+    key = (await req.post()).get("item")
+    if not user or key not in SHOP or B.store.off:
+        raise web.HTTPFound("/loja")
+    uid, inv, note = int(user["i"]), inventory(int(user["i"])), "Título equipado!"
+    if key not in inv["items"]:
+        if uid in B.busy or await B.store.claim_aura(uid) < SHOP[key][2]:
+            return await shop_page(req, "Faltam nuvens (ou você está em um desafio).")
+        if key not in inv["items"]:  # sem await até marcar: evita cobrar duas vezes
+            inv["items"].append(key)
+            await B.store.add_aura(uid, -SHOP[key][2])
+            note = "Compra feita!"
+    inv["on"] = key
+    await keep("inv", uid, inv)
+    return await shop_page(req, note)
+
+
+class Giveaway(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        self.people = set()
+
+    @discord.ui.button(label="Participar", emoji="🎉", style=discord.ButtonStyle.success)
+    async def join(self, i, _):
+        self.people.add(i.user.id)
+        await i.response.send_message(f"Você está no sorteio! ({len(self.people)} participando)", ephemeral=True)
+
+
+async def cmd_giveaway(ctx, prize: int, minutes: int):
+    me, free = ctx.author, B.is_owner(ctx.author)
+    if not ctx.guild or not (free or me.guild_permissions.manage_guild):
+        return await ctx.send("Só a administração pode criar sorteios.", ephemeral=True)
+    if not (0 < prize <= 1_000_000 and 0 < minutes <= 1440):
+        return await ctx.send("Prêmio de 1 a 1.000.000 e duração de 1 a 1440 minutos.", ephemeral=True)
+    if not free and await B.store.claim_aura(me.id) < prize:
+        return await ctx.send("O prêmio sai do seu saldo, e faltam nuvens.", ephemeral=True)
+    view = Giveaway()
+    end = int(datetime.now().timestamp()) + minutes * 60
+    msg = await ctx.channel.send(f"🎉 **SORTEIO** de ☁️ **{B.fmt_num(prize)}** nuvens! Termina <t:{end}:R>.", view=view)
+    await ctx.send("Sorteio criado!", ephemeral=True)
+
+    async def draw():
+        await asyncio.sleep(minutes * 60)
+        view.stop()
+        people = list(view.people - {me.id})
+        if not people or (not free and await B.store.claim_aura(me.id) < prize):
+            return await msg.edit(content="Sorteio cancelado: sem participantes ou sem saldo.", view=None)
+        winner = random.choice(people)
+        if not free:
+            await B.store.add_aura(me.id, -prize)
+        await B.store.add_aura(winner, prize)
+        await bump(winner, "wins")
+        await msg.edit(content=f"🎉 <@{winner}> ganhou ☁️ **{B.fmt_num(prize)}** nuvens!", view=None)
+
+    view.task = asyncio.create_task(draw())
+
+
+def extra_slash():
+    async def gift(i: discord.Interaction, item: str):
+        await cmd_gift(B.sctx(i), item)
+
+    async def giveaway(i: discord.Interaction, premio: int, minutos: int):
+        await cmd_giveaway(B.sctx(i), premio, minutos)
+
+    gift = app_commands.choices(item=[app_commands.Choice(name=f"{v[0]} {v[1]} ({v[2]} nuvens)", value=k)
+                                      for k, v in GIFTS.items()])(gift)
+    for name, fn in (("gift", gift), ("giveaway", giveaway)):
+        B.tree.add_command(app_commands.Command(name=name, description=name, callback=fn))
+
+
+# ---------------------------------------------------------------- painel
+guild_cache: dict = {}
+no_invites: set[int] = set()
+INVITE = re.compile(r"(discord\.gg|discord(app)?\.com/invite)/\w+", re.I)
+MENU = (("PAINEL", (("/painel", "🏠 Seus servidores"),)),
+        ("NUVENS", (("/loja", "🛒 Lojinha de nuvens"), ("/", "⭐ Recompensa diária"))),
+        ("VOCÊ", (("/conquistas", "🏆 Conquistas"),)))
+DASH_CSS = """*{box-sizing:border-box}body{margin:0;display:flex;min-height:100vh;background:#181a2b;color:#e8ecff;
+font:16px/1.5 'Nunito',sans-serif}aside{width:260px;flex:none;background:#11121f;padding:16px;display:flex;flex-direction:column}
+.logo{font:700 40px 'Pacifico',cursive;color:#7db7f0;text-align:center}h4{color:#7db7f0;margin:18px 8px 4px}
+aside a{display:block;padding:9px 12px;border-radius:10px;color:#b8bdd6;text-decoration:none;font-weight:800}
+aside a:hover,aside a.on{background:#222442;color:#7db7f0}.who{margin-top:auto;display:flex;gap:10px;align-items:center}
+img{width:56px;height:56px;border-radius:14px;object-fit:cover}.who img{width:36px;height:36px;border-radius:50%}
+section{flex:1;padding:28px;max-width:980px;margin:0 auto}h1{color:#7db7f0;text-align:center}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.card{display:flex;align-items:center;gap:14px;background:#202236;border-radius:14px;padding:16px}
+.card div{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.card small{display:block;color:#9aa0bd}
+.btn,button{background:#4a86e8;color:#fff;border:0;border-radius:10px;padding:10px 18px;font:800 15px 'Nunito',sans-serif;
+text-decoration:none;cursor:pointer}select{padding:9px;border-radius:10px;background:#181a2b;color:#fff}
+@media(max-width:720px){body{display:block}aside{width:100%}}"""
+
+
+def dash(user, active, title, content):
+    menu = "".join(f"<h4>{h}</h4>" + "".join(
+        f'<a class="{"on" if url == active else ""}" href="{url}">{name}</a>' for url, name in links)
+        for h, links in MENU)
+    return web.Response(content_type="text/html", text=f'''<!doctype html><html lang="pt-BR"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)} · Cappie</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;800&family=Pacifico&display=swap">
+<style>{DASH_CSS}</style><aside><div class="logo">Cappie</div>{menu}<div class="who"><img src="{html.escape(user["a"])}" alt="">
+<b>{html.escape(user["n"])}</b></div><form method="post" action="/logout"><button>Sair</button></form></aside>
+<section><h1>{html.escape(title)}</h1>{content}</section></html>''')
+
+
+async def get_guilds(token):
+    """Servidores do usuário, com cache de 1 minuto. None se o login venceu."""
+    hit = guild_cache.get(token)
+    if hit and hit[0] > asyncio.get_running_loop().time():
+        return hit[1]
+    async with aiohttp.ClientSession() as s:
+        async with s.get(API + "/users/@me/guilds", headers={"Authorization": "Bearer " + token}) as r:
+            if r.status == 401:
+                return None
+            guilds = await r.json()
+    if not isinstance(guilds, list):
+        raise web.HTTPServiceUnavailable(text="O Discord pediu um tempinho. Recarregue a página.")
+    guild_cache[token] = (asyncio.get_running_loop().time() + 60, guilds)
+    return guilds
+
+
+async def logged(req):
+    user = session(req)
+    guilds = await get_guilds(user["t"]) if user else None
+    if guilds is None:
+        raise web.HTTPFound("/login")
+    return user, guilds
+
+
+def role_of(g):
+    perms = int(g.get("permissions", 0))
+    return "Dono" if g.get("owner") else "Administrador" if perms & 8 else "Gerenciador" if perms & 32 else None
+
+
+async def servers(req):
+    user, guilds = await logged(req)
+    cards = ""
+    for g in sorted(guilds, key=lambda g: B.client.get_guild(int(g["id"])) is None):
+        role = role_of(g)
+        if not role:
+            continue
+        icon = (f"https://cdn.discordapp.com/icons/{g['id']}/{g['icon']}.png?size=96" if g.get("icon")
+                else "https://cdn.discordapp.com/embed/avatars/0.png")
+        if B.client.get_guild(int(g["id"])):
+            link = f'<a class="btn" href="/painel/{g["id"]}">Configurar</a>'
+        else:
+            url = "https://discord.com/oauth2/authorize?" + urlencode({
+                "client_id": B.client.application_id, "scope": "bot applications.commands",
+                "permissions": 1099511753796, "guild_id": g["id"]})
+            link = f'<a class="btn" href="{html.escape(url)}" target="_blank">Adicionar</a>'
+        cards += (f'<div class="card"><img src="{icon}" alt=""><div><b>{html.escape(g["name"])}</b>'
+                  f"<small>{role}</small></div>{link}</div>")
+    return dash(user, "/painel", "Escolha um Servidor",
+                f'<div class="grid">{cards or "Você não administra nenhum servidor."}</div>')
+
+
+async def server(req):
+    user, guilds = await logged(req)
+    g = next((g for g in guilds if g["id"] == req.match_info["gid"] and role_of(g)), None)
+    if not g or not B.client.get_guild(int(g["id"])):
+        raise web.HTTPForbidden(text="Você não pode configurar esse servidor.")
+    gid, note = int(g["id"]), ""
+    if req.method == "POST":
+        form = await req.post()
+        if form.get("mode") in B.MODES:
+            await B.store.set_mode(gid, form["mode"])
+        on = form.get("invites") == "1"
+        (no_invites.add if on else no_invites.discard)(gid)
+        await keep("invites", gid, int(on))
+        note = "<p>✅ Salvo!</p>"
+    options = "".join(f'<option {"selected" if m == B.store.get_mode(gid) else ""}>{m}</option>' for m in B.MODES)
+    return dash(user, "/painel", g["name"], f'''{note}<form method="post">
+<div class="card"><div><b>Personalidade da Cappie</b><small>Como ela conversa neste servidor</small></div>
+<select name="mode">{options}</select></div><br>
+<div class="card"><div><b>Bloqueador de convites</b><small>Apaga convites de outros servidores</small></div>
+<input type="checkbox" name="invites" value="1" {"checked" if gid in no_invites else ""}></div><br>
+<button>Salvar</button></form>''')
+
+
+async def achievements_page(req):
+    user, _ = await logged(req)
+    have = await achievements(int(user["i"]))
+    cards = "".join(f'<div class="card"><span style="font-size:32px">{e if n in have else "🔒"}</span><div><b>{n}</b>'
+                    f'<small>{"Conquistada" if n in have else "Ainda não"}</small></div></div>' for e, n, _, _ in ACH)
+    return dash(user, "/conquistas", f"Conquistas {len(have)}/{len(ACH)}", f'<div class="grid">{cards}</div>')
+
+
+async def cmd_dashboard(ctx):
+    if not SITE_URL:
+        return await ctx.send("O site ainda não foi configurado.")
+    view = discord.ui.View()
+    view.add_item(discord.ui.Button(label="Abrir o Painel", emoji="⚙️", url=SITE_URL + "/painel"))
+    await ctx.send("Configure a Cappie pelo site:", view=view)
+
+
 # inglês -> nome interno
 EN = {"help": "ajuda", "today": "hoje", "clouds": "nuvens", "duel": "duelo", "compliment": "elogiar",
       "judge": "julgar", "mood": "humor", "profile": "perfil", "forget": "esquecer", "tod": "vd",
@@ -714,13 +1010,14 @@ HELP = ("**Fale comigo:** me marque ou responda uma mensagem minha. Comandos com
         "**Nuvens:** `daily` `clouds` `give` `topclouds`\n"
         "**Casamento:** `marry` `marriage` `divorce` `topcouples`\n"
         "**RP:** `hug` `kiss` `pat` `bite` `slap` `punch`\n"
+        "**Loja:** `dashboard` `shop` `gift` `achievements` `giveaway`\n"
         "**Outros:** `profile` `mood` `topaffection` `forget` `remind` `today`")
 
 
 # ---------------------------------------------------------------- ligação com o bot
 async def start():
     st = B.store
-    st.daily, st.streak, st.earned = {}, {}, {}
+    st.daily, st.streak, st.earned, st.inv, st.stats = {}, {}, {}, {}, {}
     if st.pool:
         await st._exec("CREATE TABLE IF NOT EXISTS marriages (a BIGINT PRIMARY KEY, b BIGINT NOT NULL)")
         for r in await st.pool.fetch("SELECT a, b FROM marriages"):
@@ -731,6 +1028,11 @@ async def start():
             st.streak[int(r["key"][7:])] = int(r["value"])
         for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'earned:%'"):
             st.earned[int(r["key"][7:])] = json.loads(r["value"])
+        for kind, store in (("inv", st.inv), ("stats", st.stats)):
+            for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE $1", kind + ":%"):
+                store[int(r["key"].split(":")[1])] = json.loads(r["value"])
+        for r in await st.pool.fetch("SELECT key FROM bot_state WHERE key LIKE 'invites:%' AND value = '1'"):
+            no_invites.add(int(r["key"].split(":")[1]))
         for r in await st.pool.fetch("SELECT key, value FROM bot_state WHERE key LIKE 'love:%'"):
             _, x, y = r["key"].split(":")
             love[(int(x), int(y))] = int(r["value"])
@@ -740,7 +1042,9 @@ async def start():
         app = web.Application()
         app.add_routes([web.get("/", home), web.get("/login", login),
                         web.get("/callback", callback), web.post("/claim", claim),
-                        web.post("/logout", logout), web.get("/cappie.jpg", picture)])
+                        web.post("/logout", logout), web.get("/loja", shop_page), web.post("/loja", buy), web.get("/painel", servers),
+                        web.get(r"/painel/{gid:\d+}", server), web.post(r"/painel/{gid:\d+}", server),
+                        web.get("/conquistas", achievements_page), web.get("/cappie.jpg", picture)])
         runner = web.AppRunner(app)
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "8080"))).start()
@@ -765,7 +1069,8 @@ def setup(module):
     B = module
     B.cmd_ship, B.cmd_rankaura, B.cmd_rank = cmd_ship, top_nuvens, top_afeto
 
-    solo = {"daily": cmd_daily, "divorciar": cmd_divorciar, "casamento": cmd_marriage, "topcasais": top_couples}
+    solo = {"daily": cmd_daily, "divorciar": cmd_divorciar, "casamento": cmd_marriage, "topcasais": top_couples,
+            "shop": cmd_shop, "achievements": cmd_achievements, "dashboard": cmd_dashboard}
     pair = {"casar": cmd_casar, "resetdaily": cmd_resetdaily}
     for kind in RP:
         pair[kind] = lambda ctx, u, k=kind: cmd_rp(ctx, k, u)
@@ -790,6 +1095,7 @@ def setup(module):
             B.tree.add_command(c)
 
     mod_slash()
+    extra_slash()
 
     original = B.handle_command
 
@@ -801,12 +1107,19 @@ def setup(module):
             name = EN[name]
             message.content = B.PREFIX + name + message.content.strip()[len(parts[0]):]
         name = {"abracar": "abraçar", "cafuné": "cafune", "beixar": "beijar"}.get(name, name)
-        if name not in solo and name not in pair and name != "topafeto" and name not in PERMS:
+        if name not in solo and name not in pair and name not in ("topafeto", "gift", "giveaway") and name not in PERMS:
             return await original(message)
         ctx = B.Ctx(guild=message.guild, channel=message.channel, author=message.author, message=message)
         if message.guild and B.store.is_blocked(ctx.gid, ctx.author.id) and not B.is_owner(ctx.author):
             return True
-        if name in PERMS:
+        if name == "gift":
+            await cmd_gift(ctx, parts[1].lower() if len(parts) > 1 else "")
+        elif name == "giveaway":
+            if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+                await cmd_giveaway(ctx, int(parts[1]), int(parts[2]))
+            else:
+                await ctx.send("Use: `c!giveaway premio minutos`")
+        elif name in PERMS:
             await mod_prefix(ctx, name, parts[1:])
         elif name == "topafeto":
             await top_afeto(ctx)
@@ -821,6 +1134,21 @@ def setup(module):
         return True
 
     B.handle_command = handle
+    on_message = B.client.on_message
+
+    async def guarded(message):
+        if (message.guild and message.guild.id in no_invites and not message.author.bot
+                and INVITE.search(message.content)
+                and not message.channel.permissions_for(message.author).manage_messages):
+            try:
+                await message.delete()
+                return await message.channel.send(f"{message.author.mention}, convites não são permitidos aqui.",
+                                                  delete_after=8)
+            except discord.HTTPException:
+                pass
+        await on_message(message)
+
+    B.client.on_message = guarded
     hook = B.client.setup_hook
 
     async def setup_hook():
